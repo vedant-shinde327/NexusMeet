@@ -6,9 +6,8 @@ import PersonIcon from "@mui/icons-material/Person";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import { useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import Logo1 from "../../public/favicon.svg";
 import AuthContext from "../contexts/AuthContext";
-import withAuth from "../utils/withAuth";
+import withAuth, { clearAuthSession } from "../utils/withAuth";
 import "./Home.css";
 
 function HistoryContent() {
@@ -49,8 +48,7 @@ function HistoryContent() {
   }, [getHistoryOfUser]);
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("userName");
+    clearAuthSession();
     if (setUserData) setUserData(null);
     navigate("/auth");
   };
@@ -109,7 +107,7 @@ function HistoryContent() {
       <header className="home-nav">
         <div className="navHeader" onClick={() => navigate("/home")}>
           <div className="nav-logo-box">
-            <img src={Logo1} alt="NexusMeet" className="NexusLogo" />
+            <img src="/favicon.svg" alt="NexusMeet" className="NexusLogo" width="20" height="20" />
           </div>
           <h2 className="NexusHeading">NexusMeet</h2>
         </div>

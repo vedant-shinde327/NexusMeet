@@ -1,6 +1,7 @@
+import { useEffect } from "react";
 import { useNavigate, Navigate } from "react-router-dom";
 import { isSessionValid } from "../utils/withAuth";
-import Logo1 from "../../public/favicon.svg";
+import { warmupBackend } from "../utils/warmupBackend";
 import "../App.css";
 import MicNoneOutlinedIcon from "@mui/icons-material/Mic";
 import MicOffOutlinedIcon from "@mui/icons-material/MicOff";
@@ -12,6 +13,10 @@ import CallEndOutlinedIcon from "@mui/icons-material/CallEnd";
 export default function LandingPage() {
   const navigate = useNavigate();
 
+  useEffect(() => {
+    warmupBackend();
+  }, []);
+
   if (isSessionValid()) {
     return <Navigate to="/home" replace />;
   }
@@ -22,7 +27,7 @@ export default function LandingPage() {
       <header className="landing-navbar">
         <div className="landing-brand" onClick={() => navigate("/")}>
           <div className="landing-logo-wrap">
-            <img src={Logo1} alt="NexusMeet Logo" className="landing-logo" />
+            <img src="/favicon.svg" alt="NexusMeet Logo" className="landing-logo" width="20" height="20" />
           </div>
           <span className="landing-brand-name">NexusMeet</span>
         </div>

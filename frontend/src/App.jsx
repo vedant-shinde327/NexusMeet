@@ -1,25 +1,49 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import "./App.css";
-import LandingPage from "./pages/LandingPage.jsx";
-import Authentication from "./pages/Authentication.jsx";
 import { AuthProvider } from "./contexts/AuthContext.jsx";
-import VideoMeet from "./pages/VideoMeet.jsx";
-import Home from "./pages/Home.jsx";
-import History from "./pages/History.jsx";
-import Profile from "./pages/Profile.jsx";
+
+const LandingPage = lazy(() => import("./pages/LandingPage.jsx"));
+const Authentication = lazy(() => import("./pages/Authentication.jsx"));
+const Home = lazy(() => import("./pages/Home.jsx"));
+const History = lazy(() => import("./pages/History.jsx"));
+const Profile = lazy(() => import("./pages/Profile.jsx"));
+const VideoMeet = lazy(() => import("./pages/VideoMeet.jsx"));
+
+function RouteFallback() {
+  return (
+    <div
+      style={{
+        minHeight: "100dvh",
+        width: "100%",
+        backgroundColor: "#0b0c0e",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "#9ca3af",
+        fontFamily: "Inter, -apple-system, sans-serif",
+        fontSize: "0.875rem",
+      }}
+    >
+      Loading NexusMeet...
+    </div>
+  );
+}
 
 function App() {
   return (
     <AuthProvider>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/auth" element={<Authentication />} />
-        <Route path="/home" element={<Home />} />
-        <Route path="/history" element={<History />} />
-        <Route path="/profile" element={<Profile />} />
-        <Route path="/meeting/:meetingCode" element={<VideoMeet />} />
-        <Route path="/:meetingCode" element={<VideoMeet />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/auth" element={<Authentication />} />
+          <Route path="/home" element={<Home />} />
+          <Route path="/history" element={<History />} />
+          <Route path="/profile" element={<Profile />} />
+          <Route path="/meeting/:meetingCode" element={<VideoMeet />} />
+          <Route path="/:meetingCode" element={<VideoMeet />} />
+        </Routes>
+      </Suspense>
     </AuthProvider>
   );
 }

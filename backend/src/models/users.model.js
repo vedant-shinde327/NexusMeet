@@ -16,7 +16,8 @@ const userSchema = new Schema(
             required: true,
         },
         token: {
-            type: String
+            type: String,
+            index: true
         }
     }
 );

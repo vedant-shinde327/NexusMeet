@@ -1,7 +1,6 @@
 import { useContext, useState, useEffect, useRef } from "react";
 import { useLocation, useNavigate, Navigate } from "react-router-dom";
 import { isSessionValid } from "../utils/withAuth.jsx";
-import NexusLogo from "../../public/favicon.svg";
 import AuthContext from "../contexts/AuthContext.jsx";
 import "./Login.css";
 
@@ -53,7 +52,7 @@ export default function Authentication() {
                 await googleLoginHandlerRef.current(response.credential);
                 setSuccessMessage("Signed in with Google successfully!");
               } else {
-                alert("Google login function is not defined in AuthContext.");
+                setError("Google login function is not available.");
               }
             } catch (err) {
               setError(
@@ -166,7 +165,7 @@ export default function Authentication() {
         <div className="login-left">
           <div className="login-logo" onClick={() => navigate("/")}>
             <div className="login-logo-icon">
-              <img src={NexusLogo} alt="NexusMeet" width="22" height="22" />
+              <img src="/favicon.svg" alt="NexusMeet" width="22" height="22" />
             </div>
             <span className="login-logo-text">NexusMeet</span>
           </div>

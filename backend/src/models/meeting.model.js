@@ -55,6 +55,11 @@ const meetingSchema = new Schema(
   { timestamps: true }
 );
 
+meetingSchema.index({ user_id: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
+meetingSchema.index({ organizerToken: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
+meetingSchema.index({ meetingCode: 1, organizerToken: 1 });
+meetingSchema.index({ user_id: 1, date: -1 });
+
 const Meeting = mongoose.model("Meeting", meetingSchema);
 
 export { Meeting };

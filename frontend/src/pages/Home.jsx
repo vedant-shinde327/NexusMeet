@@ -13,10 +13,10 @@ import VideocamIcon from "@mui/icons-material/Videocam";
 import axios from "axios";
 import { useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import Logo1 from "../../public/favicon.svg";
 import AuthContext from "../contexts/AuthContext";
 import server from "../environment";
-import withAuth from "../utils/withAuth";
+import { warmupBackend } from "../utils/warmupBackend";
+import withAuth, { clearAuthSession } from "../utils/withAuth";
 import "./Home.css";
 
 const getScheduleStorageKey = () => {
@@ -136,6 +136,7 @@ function Home() {
   };
 
   useEffect(() => {
+    warmupBackend();
     let isMounted = true;
     const initDashboard = async () => {
       let uname = userData?.username || "";
@@ -295,11 +296,7 @@ function Home() {
   };
 
   const handleLogout = () => {
-    const storageKey = getScheduleStorageKey();
-    if (storageKey) localStorage.removeItem(storageKey);
-    localStorage.removeItem("nexus_scheduled_meetings");
-    localStorage.removeItem("token");
-    localStorage.removeItem("userName");
+    clearAuthSession();
     setUserData(null);
     navigate("/auth");
   };
@@ -364,7 +361,7 @@ function Home() {
       <header className="home-nav">
         <div className="navHeader" onClick={() => navigate("/home")}>
           <div className="nav-logo-box">
-            <img src={Logo1} alt="NexusMeet" className="NexusLogo" />
+            <img src="/favicon.svg" alt="NexusMeet" className="NexusLogo" width="20" height="20" />
           </div>
           <h2 className="NexusHeading">NexusMeet</h2>
         </div>

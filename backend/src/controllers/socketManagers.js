@@ -4,12 +4,14 @@ import Meeting from "../models/meeting.model.js";
 import { User } from "../models/users.model.js";
 
 const MAX_PARTICIPANTS_PER_ROOM = 50;
+const MAX_CHAT_HISTORY = 500;
 const EARLY_JOIN_WINDOW_MS = 5 * 60 * 1000;
 
 const ALLOWED_ORIGINS = [
   "https://nexusmeetfrontend-wyus.onrender.com",
   "http://localhost:5173",
   "http://localhost:5174",
+  "http://localhost:4173",
 ];
 
 const rooms = {};
@@ -58,7 +60,7 @@ const createLiveKitToken = async (roomId, identity, name) => {
   return { token: jwt, url: wsUrl };
 };
 
-// Atomic, race-free room loader
+// Atomic, race-free room loader prioritizing organizer records over participant history rows
 const ensureRoomLoaded = async (roomId) => {
   if (rooms[roomId]) return rooms[roomId];
   if (roomLoadPromises[roomId]) return roomLoadPromises[roomId];
@@ -66,7 +68,17 @@ const ensureRoomLoaded = async (roomId) => {
   roomLoadPromises[roomId] = (async () => {
     let dbMeeting = null;
     try {
-      dbMeeting = await Meeting.findOne({ meetingCode: roomId }).lean();
+      dbMeeting = await Meeting.findOne({
+        meetingCode: roomId,
+        organizerToken: { $ne: "" },
+      }).lean();
+
+      if (!dbMeeting) {
+        dbMeeting = await Meeting.findOne({
+          meetingCode: roomId,
+          status: { $ne: "history" },
+        }).lean();
+      }
     } catch (e) {
       console.error("Meeting DB lookup error:", e);
     }
@@ -105,7 +117,15 @@ const ensureRoomLoaded = async (roomId) => {
   return roomLoadPromises[roomId];
 };
 
-// Coalesces rapid bursts of joins/updates into a single broadcast per 150ms
+const notifyHostWaitingList = (io, room) => {
+  if (!room?.organizerSocketId) return;
+  io.to(room.organizerSocketId).emit(
+    "waiting-room-updated",
+    Object.values(room.waitingList),
+  );
+};
+
+// Coalesces structural room updates into a single Socket.io room broadcast per 150ms
 const scheduleRoomSync = (io, roomId) => {
   if (syncTimers[roomId]) return;
 
@@ -114,20 +134,15 @@ const scheduleRoomSync = (io, roomId) => {
     const room = rooms[roomId];
     if (!room) return;
 
-    const participantList = Object.values(room.participants);
-    const waitingArray = Object.values(room.waitingList);
-
-    Object.keys(room.participants).forEach((sid) => {
-      const isHost = sid === room.organizerSocketId;
-      io.to(sid).emit("room-state-sync", {
-        title: room.title,
-        scheduledAt: room.scheduledAt,
-        organizerSocketId: room.organizerSocketId,
-        permissions: room.permissions,
-        participants: participantList,
-        waitingList: isHost ? waitingArray : [],
-      });
+    io.to(roomId).emit("room-state-sync", {
+      title: room.title,
+      scheduledAt: room.scheduledAt,
+      organizerSocketId: room.organizerSocketId,
+      permissions: room.permissions,
+      participants: Object.values(room.participants),
     });
+
+    notifyHostWaitingList(io, room);
   }, 150);
 };
 
@@ -146,7 +161,7 @@ export const connectToSocket = (server) => {
 
   const admitParticipantToRoom = async (socket, roomId, userMeta) => {
     const room = rooms[roomId];
-    if (!room) return;
+    if (!room || !socket.connected) return;
 
     const activeCount = Object.keys(room.participants).length;
     if (activeCount >= MAX_PARTICIPANTS_PER_ROOM && !userMeta.isOrganizer) {
@@ -156,15 +171,24 @@ export const connectToSocket = (server) => {
       return;
     }
 
-    const { name, userKey, isOrganizer, audio = true, video = true } = userMeta;
+    const {
+      name,
+      userKey,
+      isOrganizer,
+      audio = true,
+      video = true,
+      reclaimedOrganizer = false,
+    } = userMeta;
 
+    const wasWaiting = Boolean(room.waitingList[socket.id]);
     delete room.waitingList[socket.id];
     socketToRoom[socket.id] = roomId;
+    await socket.join(roomId);
 
     const finalAudio = isOrganizer ? audio : room.permissions.allowMic && audio;
     const finalVideo = isOrganizer ? video : room.permissions.allowCam && video;
 
-    room.participants[socket.id] = {
+    const participantObj = {
       socketId: socket.id,
       name: name || "Participant",
       userKey: userKey || socket.id,
@@ -174,8 +198,10 @@ export const connectToSocket = (server) => {
       screen: false,
     };
 
-    const existingSocketIds = Object.keys(room.participants);
+    room.participants[socket.id] = participantObj;
+
     const participantList = Object.values(room.participants);
+    const waitingArray = Object.values(room.waitingList);
 
     // Mint LiveKit SFU token for this participant
     let livekitCredentials = { token: null, url: null };
@@ -197,6 +223,7 @@ export const connectToSocket = (server) => {
       organizerSocketId: room.organizerSocketId,
       permissions: room.permissions,
       participants: participantList,
+      waitingList: isOrganizer ? waitingArray : [],
       livekitToken: livekitCredentials.token,
       livekitUrl: livekitCredentials.url,
       messages: room.messages.filter(
@@ -208,20 +235,24 @@ export const connectToSocket = (server) => {
       ),
     });
 
-    existingSocketIds.forEach((peerSocketId) => {
-      io.to(peerSocketId).emit(
-        "user-joined",
-        socket.id,
-        existingSocketIds,
-        participantList,
-      );
+    // Broadcast O(1) delta to peers already inside the Socket.io room
+    socket.to(roomId).emit("user-joined", {
+      socketId: socket.id,
+      participant: participantObj,
     });
 
-    scheduleRoomSync(io, roomId);
+    if (wasWaiting) {
+      notifyHostWaitingList(io, room);
+    }
+
+    if (reclaimedOrganizer) {
+      scheduleRoomSync(io, roomId);
+    }
   };
 
   io.on("connection", (socket) => {
     socket.on("request-join-call", async (payload) => {
+      if (!payload) return;
       const rawPath = typeof payload === "string" ? payload : payload?.path;
       const roomId = getRoomPath(rawPath);
       let name = (payload?.name || "Participant").trim();
@@ -254,6 +285,7 @@ export const connectToSocket = (server) => {
       socketToRoom[socket.id] = roomId;
 
       let isOrganizer = false;
+      let reclaimedOrganizer = false;
       const activeOrganizerPresent =
         room.organizerSocketId && room.participants[room.organizerSocketId];
 
@@ -264,6 +296,13 @@ export const connectToSocket = (server) => {
           isOrganizer = true;
         }
       } else if (room.organizerKey === userKey) {
+        // Demote any temporary fallback host if the original Organizer rejoined
+        Object.values(room.participants).forEach((p) => {
+          if (p.socketId !== socket.id && p.isOrganizer) {
+            p.isOrganizer = false;
+            reclaimedOrganizer = true;
+          }
+        });
         room.organizerSocketId = socket.id;
         isOrganizer = true;
       } else if (!activeOrganizerPresent && wantsOrganizer) {
@@ -294,6 +333,7 @@ export const connectToSocket = (server) => {
           isOrganizer,
           audio: initialAudio,
           video: initialVideo,
+          reclaimedOrganizer,
         });
         return;
       }
@@ -319,17 +359,18 @@ export const connectToSocket = (server) => {
           waitingList: Object.values(room.waitingList),
         });
       }
-
-      scheduleRoomSync(io, roomId);
     });
 
-    socket.on("host-handle-waiting", ({ targetSocketId, action }) => {
+    socket.on("host-handle-waiting", ({ targetSocketId, action } = {}) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
       if (!room || room.organizerSocketId !== socket.id) return;
 
       if (action === "admit-all") {
         const waitingUsers = Object.values(room.waitingList);
+        room.waitingList = {};
+        notifyHostWaitingList(io, room);
+
         waitingUsers.forEach((waitingUser, index) => {
           setTimeout(() => {
             const targetSocket = io.sockets.sockets.get(waitingUser.socketId);
@@ -338,17 +379,16 @@ export const connectToSocket = (server) => {
                 ...waitingUser,
                 isOrganizer: false,
               });
-            } else if (rooms[roomId]) {
-              delete rooms[roomId].waitingList[waitingUser.socketId];
             }
-          }, index * 30);
+          }, index * 20);
         });
-        scheduleRoomSync(io, roomId);
         return;
       }
 
       const waitingUser = room.waitingList[targetSocketId];
       if (!waitingUser) return;
+
+      delete room.waitingList[targetSocketId];
 
       if (action === "admit") {
         const targetSocket = io.sockets.sockets.get(targetSocketId);
@@ -357,31 +397,30 @@ export const connectToSocket = (server) => {
             ...waitingUser,
             isOrganizer: false,
           });
-        } else {
-          delete room.waitingList[targetSocketId];
         }
       } else if (action === "deny") {
-        delete room.waitingList[targetSocketId];
         delete socketToRoom[targetSocketId];
         io.to(targetSocketId).emit("join-denied", {
           message: "The Organizer declined your request to join this meeting.",
         });
       }
 
-      scheduleRoomSync(io, roomId);
+      notifyHostWaitingList(io, room);
     });
 
     socket.on("signal", (toId, message) => {
       io.to(toId).emit("signal", socket.id, message);
     });
 
-    socket.on("media-state-change", ({ audio, video, screen }) => {
+    // Delta-only broadcast for high-frequency mic/cam/screen toggles
+    socket.on("media-state-change", ({ audio, video, screen } = {}) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
       if (!room || !room.participants[socket.id]) return;
 
       const participant = room.participants[socket.id];
       const isHost = participant.isOrganizer;
+      let clearedScreenSocketId = null;
 
       if (audio !== undefined) {
         participant.audio = isHost
@@ -400,16 +439,25 @@ export const connectToSocket = (server) => {
 
         if (nextScreen) {
           Object.values(room.participants).forEach((p) => {
-            if (p.socketId !== socket.id) p.screen = false;
+            if (p.socketId !== socket.id && p.screen) {
+              p.screen = false;
+              clearedScreenSocketId = p.socketId;
+            }
           });
         }
         participant.screen = nextScreen;
       }
 
-      scheduleRoomSync(io, roomId);
+      io.to(roomId).emit("participant-media-updated", {
+        socketId: socket.id,
+        audio: participant.audio,
+        video: participant.video,
+        screen: participant.screen,
+        clearedScreenSocketId,
+      });
     });
 
-    socket.on("host-update-permissions", (newPermissions) => {
+    socket.on("host-update-permissions", (newPermissions = {}) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
       if (!room || room.organizerSocketId !== socket.id) return;
@@ -450,7 +498,7 @@ export const connectToSocket = (server) => {
       scheduleRoomSync(io, roomId);
     });
 
-    socket.on("host-moderate-participant", ({ targetSocketId, action }) => {
+    socket.on("host-moderate-participant", ({ targetSocketId, action } = {}) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
       if (!room || room.organizerSocketId !== socket.id) return;
@@ -475,10 +523,11 @@ export const connectToSocket = (server) => {
           { $set: { status: "completed", isScheduled: false } },
         ).catch(() => {});
 
+        io.to(roomId).emit("meeting-ended-by-host", {
+          message: "The Organizer has ended the meeting for everyone.",
+        });
         Object.keys(room.participants).forEach((sid) => {
-          io.to(sid).emit("meeting-ended-by-host", {
-            message: "The Organizer has ended the meeting for everyone.",
-          });
+          io.sockets.sockets.get(sid)?.leave(roomId);
           delete socketToRoom[sid];
         });
         Object.keys(room.waitingList).forEach((sid) => {
@@ -504,11 +553,23 @@ export const connectToSocket = (server) => {
           type: "force-mute-mic",
           reason: "The Organizer muted your microphone.",
         });
+        io.to(roomId).emit("participant-media-updated", {
+          socketId: targetSocketId,
+          audio: target.audio,
+          video: target.video,
+          screen: target.screen,
+        });
       } else if (action === "disable-cam") {
         target.video = false;
         io.to(targetSocketId).emit("host-enforced-action", {
           type: "force-disable-cam",
           reason: "The Organizer turned off your camera.",
+        });
+        io.to(roomId).emit("participant-media-updated", {
+          socketId: targetSocketId,
+          audio: target.audio,
+          video: target.video,
+          screen: target.screen,
         });
       } else if (action === "stop-screen") {
         target.screen = false;
@@ -516,20 +577,22 @@ export const connectToSocket = (server) => {
           type: "force-stop-screen",
           reason: "The Organizer stopped your screen share.",
         });
+        io.to(roomId).emit("participant-media-updated", {
+          socketId: targetSocketId,
+          audio: target.audio,
+          video: target.video,
+          screen: target.screen,
+        });
       } else if (action === "kick") {
         delete room.participants[targetSocketId];
         delete socketToRoom[targetSocketId];
+        io.sockets.sockets.get(targetSocketId)?.leave(roomId);
 
         io.to(targetSocketId).emit("kicked-from-room", {
           message: "You have been removed from the meeting by the Organizer.",
         });
-
-        Object.keys(room.participants).forEach((sid) => {
-          io.to(sid).emit("user-left", targetSocketId);
-        });
+        io.to(roomId).emit("user-left", targetSocketId);
       }
-
-      scheduleRoomSync(io, roomId);
     });
 
     socket.on("chat-message", (data, senderName, options = {}) => {
@@ -581,6 +644,9 @@ export const connectToSocket = (server) => {
         }),
       };
 
+      if (room.messages.length >= MAX_CHAT_HISTORY) {
+        room.messages.shift();
+      }
       room.messages.push(msgPayload);
 
       if (scope === "direct" && recipientSocketId) {
@@ -601,15 +667,13 @@ export const connectToSocket = (server) => {
           );
         }
       } else {
-        Object.keys(room.participants).forEach((sid) => {
-          io.to(sid).emit(
-            "chat-message",
-            data,
-            msgPayload.sender,
-            socket.id,
-            msgPayload,
-          );
-        });
+        io.to(roomId).emit(
+          "chat-message",
+          data,
+          msgPayload.sender,
+          socket.id,
+          msgPayload,
+        );
       }
     });
 
@@ -619,15 +683,16 @@ export const connectToSocket = (server) => {
       if (!roomId || !rooms[roomId]) return;
 
       const room = rooms[roomId];
+      const wasWaiting = Boolean(room.waitingList[socket.id]);
       delete room.waitingList[socket.id];
 
+      let wasOrganizer = false;
       if (room.participants[socket.id]) {
-        const wasOrganizer = room.organizerSocketId === socket.id;
+        wasOrganizer = room.organizerSocketId === socket.id;
         delete room.participants[socket.id];
+        socket.leave(roomId);
 
-        Object.keys(room.participants).forEach((sid) => {
-          io.to(sid).emit("user-left", socket.id);
-        });
+        socket.to(roomId).emit("user-left", socket.id);
 
         if (wasOrganizer) {
           const remainingIds = Object.keys(room.participants);
@@ -654,8 +719,10 @@ export const connectToSocket = (server) => {
           { meetingCode: roomId },
           { $set: { status: "completed", isScheduled: false } },
         ).catch(() => {});
-      } else {
+      } else if (wasOrganizer) {
         scheduleRoomSync(io, roomId);
+      } else if (wasWaiting) {
+        notifyHostWaitingList(io, room);
       }
     });
   });

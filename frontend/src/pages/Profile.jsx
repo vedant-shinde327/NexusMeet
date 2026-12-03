@@ -6,9 +6,8 @@ import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import { useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import Logo1 from "../../public/favicon.svg";
 import AuthContext from "../contexts/AuthContext";
-import withAuth from "../utils/withAuth";
+import withAuth, { clearAuthSession } from "../utils/withAuth";
 import "./Home.css";
 
 // eslint-disable-next-line react-refresh/only-export-components
@@ -151,8 +150,7 @@ function Profile() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("userName");
+    clearAuthSession();
     setUserData(null);
     navigate("/auth");
   };
@@ -161,7 +159,7 @@ function Profile() {
     <div className="home-container">
       <header className="home-nav">
         <div className="navHeader" onClick={() => navigate("/home")}>
-          <img src={Logo1} alt="NexusLogo" className="NexusLogo" />
+          <img src="/favicon.svg" alt="NexusLogo" className="NexusLogo" width="20" height="20" />
           <h2 className="NexusHeading">NexusMeet</h2>
         </div>
 

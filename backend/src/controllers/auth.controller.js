@@ -6,7 +6,13 @@ import httpStatus from "http-status";
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 const googleLogin = async (req, res) => {
-  const { token } = req.body;
+  const { token } = req.body || {};
+
+  if (!token) {
+    return res
+      .status(httpStatus.BAD_REQUEST)
+      .json({ message: "Google credential token is required" });
+  }
 
   try {
     const ticket = await client.verifyIdToken({
@@ -39,8 +45,8 @@ const googleLogin = async (req, res) => {
   } catch (error) {
     console.error("Google auth error:", error);
     return res
-      .status(200)
-      .json({ token: appToken, name: user.name, username: user.username });
+      .status(httpStatus.UNAUTHORIZED)
+      .json({ message: "Invalid or expired Google authentication token" });
   }
 };
 
