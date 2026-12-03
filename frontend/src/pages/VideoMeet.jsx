@@ -15,16 +15,24 @@ import StopScreenShareIcon from "@mui/icons-material/StopScreenShare";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import VideocamOffIcon from "@mui/icons-material/VideocamOff";
 import axios from "axios";
-import { useContext, useEffect, useRef, useState } from "react";
+import { Room, RoomEvent, Track, VideoPresets, ScreenSharePresets,  } from "livekit-client";
+import { useContext, useEffect, useRef, useState, memo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import io from "socket.io-client";
 import AuthContext from "../contexts/AuthContext";
 import server from "../environment";
 import "./VideoMeet.css";
 
-const peerConfigConnections = {
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-};
+import {
+  LogLevel,
+  setLogLevel,
+} from "livekit-client";
+
+// Silence verbose info logs; only print warnings and errors
+setLogLevel(LogLevel.warn);
+
+const TILES_PER_PAGE = 8; // 1 Local + 8 Remote = 9 tiles per page (3x3 grid)
+const MAX_SIDEBAR_TILES = 6;
 
 // Inline Pin SVG Icon
 function PinSvgIcon({ filled = false }) {
@@ -44,11 +52,13 @@ function PinSvgIcon({ filled = false }) {
   );
 }
 
-// Local Video Tile Component
+// Local Video Tile Component (Attaches LiveKit LocalVideoTrack or Fallback Preview)
 function LocalVideoTile({
-  stream,
+  lkVideoTrack,
+  fallbackStream,
   username,
   isOrganizer,
+  isSpeaking,
   audio,
   video,
   screen,
@@ -63,21 +73,34 @@ function LocalVideoTile({
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !stream) return;
+    if (!el) return;
 
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    if (lkVideoTrack) {
+      lkVideoTrack.attach(el);
+      if (showVideo) el.play().catch(() => {});
+      return () => {
+        lkVideoTrack.detach(el);
+      };
     }
-    if (showVideo) {
-      el.play().catch(() => {});
+
+    if (fallbackStream) {
+      if (el.srcObject !== fallbackStream) {
+        el.srcObject = fallbackStream;
+      }
+      if (showVideo) el.play().catch(() => {});
     }
-  }, [stream, showVideo, video, screen, isPinned]);
+  }, [lkVideoTrack, fallbackStream, showVideo, video, screen, isPinned]);
 
   return (
     <div
       className={`vm-video-tile local-tile ${
         isOrganizer ? "organizer-tile" : ""
       } ${isPinned ? "is-pinned-tile" : ""}`}
+      style={
+        isSpeaking
+          ? { boxShadow: "0 0 0 2px #10b981", borderColor: "#10b981" }
+          : undefined
+      }
       onDoubleClick={() => onTogglePin("local")}
     >
       <video
@@ -147,10 +170,12 @@ function LocalVideoTile({
   );
 }
 
-// Remote Participant Video Tile Component
-function RemoteVideoTile({
-  peer,
+// Remote Participant Video Tile (Uses LiveKit track.attach for automatic AdaptiveStream scaling)
+const RemoteVideoTile = memo(function RemoteVideoTile({
+  socketId,
+  lkVideoTrack,
   participantMeta,
+  isSpeaking,
   isViewerOrganizer,
   isPinned,
   fitContain,
@@ -166,26 +191,20 @@ function RemoteVideoTile({
   const micOn = participantMeta?.audio !== false;
   const camOn = participantMeta?.video !== false;
   const isPresenting = Boolean(participantMeta?.screen);
-  const showVideo = camOn || isPresenting;
+  const showVideo = Boolean(lkVideoTrack && (camOn || isPresenting));
 
+  // Only re-attach when the actual LiveKit track object or visibility changes
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !peer?.stream) return;
+    if (!el || !lkVideoTrack || !showVideo) return;
 
-    if (el.srcObject !== peer.stream) {
-      el.srcObject = peer.stream;
-    }
-    if (showVideo) {
-      el.play().catch(() => {});
-    }
-  }, [
-    peer?.stream,
-    peer?.streamRevision,
-    showVideo,
-    isPinned,
-    camOn,
-    isPresenting,
-  ]);
+    lkVideoTrack.attach(el);
+    el.play().catch(() => {});
+
+    return () => {
+      lkVideoTrack.detach(el);
+    };
+  }, [lkVideoTrack, showVideo]);
 
   const getInitials = (fullName) => {
     const parts = (fullName || "P").trim().split(" ");
@@ -198,7 +217,12 @@ function RemoteVideoTile({
       className={`vm-video-tile ${isTileOrganizer ? "organizer-tile" : ""} ${
         isPinned ? "is-pinned-tile" : ""
       }`}
-      onDoubleClick={() => onTogglePin(peer.socketId)}
+      style={
+        isSpeaking
+          ? { boxShadow: "0 0 0 2px #10b981", borderColor: "#10b981" }
+          : undefined
+      }
+      onDoubleClick={() => onTogglePin(socketId)}
     >
       <video
         ref={videoRef}
@@ -251,7 +275,7 @@ function RemoteVideoTile({
             className={`vm-pin-btn ${isPinned ? "active" : ""}`}
             onClick={(e) => {
               e.stopPropagation();
-              onTogglePin(peer.socketId);
+              onTogglePin(socketId);
             }}
             title={isPinned ? "Unpin screen" : "Pin screen (3/4 view)"}
           >
@@ -266,7 +290,7 @@ function RemoteVideoTile({
                   type="button"
                   className="vm-mini-host-btn"
                   title="Mute Participant"
-                  onClick={() => onModerate(peer.socketId, "mute-mic")}
+                  onClick={() => onModerate(socketId, "mute-mic")}
                 >
                   <MicOffIcon fontSize="inherit" />
                 </button>
@@ -276,7 +300,7 @@ function RemoteVideoTile({
                   type="button"
                   className="vm-mini-host-btn"
                   title="Turn Off Camera"
-                  onClick={() => onModerate(peer.socketId, "disable-cam")}
+                  onClick={() => onModerate(socketId, "disable-cam")}
                 >
                   <VideocamOffIcon fontSize="inherit" />
                 </button>
@@ -285,7 +309,7 @@ function RemoteVideoTile({
                 type="button"
                 className="vm-mini-host-btn"
                 title="Direct Message"
-                onClick={() => onDirectMessage(peer.socketId)}
+                onClick={() => onDirectMessage(socketId)}
               >
                 <ChatIcon fontSize="inherit" />
               </button>
@@ -293,7 +317,7 @@ function RemoteVideoTile({
                 type="button"
                 className="vm-mini-host-btn danger"
                 title="Remove from Meeting"
-                onClick={() => onModerate(peer.socketId, "kick")}
+                onClick={() => onModerate(socketId, "kick")}
               >
                 <PersonRemoveIcon fontSize="inherit" />
               </button>
@@ -311,41 +335,45 @@ function RemoteVideoTile({
       </div>
     </div>
   );
-}
+});
 
 export default function VideoMeetComponent() {
   const navigate = useNavigate();
   const location = useLocation();
   const { userData } = useContext(AuthContext);
 
-  // Refs for WebRTC & Socket state
+  // Socket & LiveKit Room Refs
   const socketRef = useRef(null);
   const socketIdRef = useRef(null);
+  const [socketId, setSocketId] = useState(null);
+  const lkRoomRef = useRef(null);
+  const lobbyPreviewStreamRef = useRef(null);
   const localVideoref = useRef(null);
-  const localStreamRef = useRef(null);
-  const cameraStreamRef = useRef(null);
-  const screenStreamRef = useRef(null);
-  const connectionsRef = useRef({});
+  const audioContainerRef = useRef(null);
 
-  // Pre-filling logged-in user's name
   const defaultName = userData?.name || localStorage.getItem("userName") || "";
   const [username, setUsername] = useState(defaultName);
   const [askForUsername, setAskForUsername] = useState(true);
   const [waitingForApproval, setWaitingForApproval] = useState(false);
   const [deniedMessage, setDeniedMessage] = useState("");
 
-  // Hardware availability & active states
+  // Media Hardware States
   const [videoAvailable, setVideoAvailable] = useState(true);
   const [audioAvailable, setAudioAvailable] = useState(true);
   const [video, setVideo] = useState(true);
   const [audio, setAudio] = useState(true);
   const [screen, setScreen] = useState(false);
   const [screenAvailable, setScreenAvailable] = useState(false);
-  const [activeLocalStream, setActiveLocalStream] = useState(null);
 
-  // Pin / Spotlight State ("local" | socketId | null)
+  // LiveKit Track States
+  const [localLkVideoTrack, setLocalLkVideoTrack] = useState(null);
+  const [remoteTracksBySocketId, setRemoteTracksBySocketId] = useState({});
+  const [activeSpeakers, setActiveSpeakers] = useState([]);
+
+  // Pin / Spotlight & Pagination State
   const [pinnedTileId, setPinnedTileId] = useState(null);
   const [fitContain, setFitContain] = useState(true);
+  const [galleryPage, setGalleryPage] = useState(0);
   const lastAutoPinnedPresenterRef = useRef(null);
 
   // Room & Organizer State
@@ -362,9 +390,6 @@ export default function VideoMeetComponent() {
     chatMode: "everyone",
     waitingRoomEnabled: true,
   });
-
-  // Remote Video Streams
-  const [videos, setVideos] = useState([]);
 
   // Side Panels & Notifications
   const [activeSidePanel, setActiveSidePanel] = useState(null);
@@ -384,59 +409,6 @@ export default function VideoMeetComponent() {
     const parts = window.location.pathname.split("/").filter(Boolean);
     return parts[parts.length - 1] || "room";
   }
-
-  // Create dummy silent audio track so RTCPeerConnection always has an audio sender
-  const createSilenceTrack = () => {
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const oscillator = ctx.createOscillator();
-      const dst = oscillator.connect(ctx.createMediaStreamDestination());
-      oscillator.start();
-      ctx.resume().catch(() => {});
-      return Object.assign(dst.stream.getAudioTracks()[0], { enabled: false });
-    } catch {
-      return null;
-    }
-  };
-
-  // Create dummy black video track so RTCPeerConnection ALWAYS negotiates m=video
-  // even when testing 4 tabs on 1 PC where Tab 1 locked the physical webcam
-  const createBlackTrack = ({ width = 640, height = 360 } = {}) => {
-    const canvas = Object.assign(document.createElement("canvas"), {
-      width,
-      height,
-    });
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = "#07080a";
-      ctx.fillRect(0, 0, width, height);
-    }
-    const stream = canvas.captureStream(15);
-    return Object.assign(stream.getVideoTracks()[0], { enabled: false });
-  };
-
-  // Guarantees any stream has at least 1 video track and 1 audio track
-  const ensureCompleteStream = (rawStream) => {
-    const tracks = [];
-    const videoTracks = rawStream ? rawStream.getVideoTracks() : [];
-    const audioTracks = rawStream ? rawStream.getAudioTracks() : [];
-
-    if (videoTracks.length > 0) {
-      tracks.push(videoTracks[0]);
-    } else {
-      const black = createBlackTrack();
-      if (black) tracks.push(black);
-    }
-
-    if (audioTracks.length > 0) {
-      tracks.push(audioTracks[0]);
-    } else {
-      const silent = createSilenceTrack();
-      if (silent) tracks.push(silent);
-    }
-
-    return new MediaStream(tracks);
-  };
 
   // Enforce Login When Clicking a Shared Meeting Link Directly
   useEffect(() => {
@@ -458,7 +430,7 @@ export default function VideoMeetComponent() {
       .catch(() => {});
   }, []);
 
-  // Auto-Pin Remote Presenter When Screen Sharing Starts
+  // Auto-Pin Presenter When Screen Sharing Starts
   useEffect(() => {
     const remotePresenter = participants.find(
       (p) => p.screen && p.socketId !== socketIdRef.current,
@@ -494,28 +466,6 @@ export default function VideoMeetComponent() {
       return next;
     });
   };
-
-  // Adaptive Resolution Scaling for Bulk Participant Load (only on camera, never screen)
-  useEffect(() => {
-    if (!localStreamRef.current || screen || !videoAvailable) return;
-    const videoTrack = localStreamRef.current.getVideoTracks()[0];
-    if (!videoTrack || !videoTrack.applyConstraints) return;
-
-    const peerCount = videos.length + 1;
-    if (peerCount >= 10) {
-      videoTrack
-        .applyConstraints({ width: 480, height: 270, frameRate: 15 })
-        .catch(() => {});
-    } else if (peerCount >= 5) {
-      videoTrack
-        .applyConstraints({ width: 640, height: 360, frameRate: 20 })
-        .catch(() => {});
-    } else {
-      videoTrack
-        .applyConstraints({ width: 1280, height: 720, frameRate: 30 })
-        .catch(() => {});
-    }
-  }, [videos.length, screen, videoAvailable]);
 
   // Live Countdown Timer if Participant Arrives Before Scheduled Time
   useEffect(() => {
@@ -562,9 +512,17 @@ export default function VideoMeetComponent() {
     }
   }, [userData]);
 
-  // Initialize Local Camera & Microphone Preview for Lobby
+  // Stop the Lobby preview stream before LiveKit takes over the hardware camera
+  const stopLobbyPreviewStream = () => {
+    if (lobbyPreviewStreamRef.current) {
+      lobbyPreviewStreamRef.current.getTracks().forEach((t) => t.stop());
+      lobbyPreviewStreamRef.current = null;
+    }
+  };
+
+  // Initialize Local Camera & Microphone Preview for Pre-Join Lobby
   useEffect(() => {
-    const initPermissions = async () => {
+    const initLobbyPreview = async () => {
       setScreenAvailable(
         Boolean(
           navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia,
@@ -572,119 +530,247 @@ export default function VideoMeetComponent() {
       );
 
       try {
-        const rawStream = await navigator.mediaDevices.getUserMedia({
-          video: true,
+        const preview = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 360 } },
           audio: true,
         });
-        const complete = ensureCompleteStream(rawStream);
         setVideoAvailable(true);
         setAudioAvailable(true);
         setVideo(true);
         setAudio(true);
-        cameraStreamRef.current = complete;
-        localStreamRef.current = complete;
-        setActiveLocalStream(complete);
-        window.localStream = complete;
+        lobbyPreviewStreamRef.current = preview;
         if (localVideoref.current) {
-          localVideoref.current.srcObject = complete;
+          localVideoref.current.srcObject = preview;
         }
       } catch {
-        // Fallback when webcam is locked by another tab on the same PC
         try {
           const audioOnly = await navigator.mediaDevices.getUserMedia({
             video: false,
             audio: true,
           });
-          // Inject black video track so WebRTC still negotiates m=video!
-          const complete = ensureCompleteStream(audioOnly);
           setVideoAvailable(false);
           setVideo(false);
           setAudioAvailable(true);
           setAudio(true);
-          cameraStreamRef.current = complete;
-          localStreamRef.current = complete;
-          setActiveLocalStream(complete);
-          window.localStream = complete;
+          lobbyPreviewStreamRef.current = audioOnly;
         } catch {
-          const fallback = ensureCompleteStream(null);
           setVideoAvailable(false);
           setAudioAvailable(false);
           setVideo(false);
           setAudio(false);
-          cameraStreamRef.current = fallback;
-          localStreamRef.current = fallback;
-          setActiveLocalStream(fallback);
-          window.localStream = fallback;
         }
       }
     };
 
-    initPermissions();
+    initLobbyPreview();
 
     return () => {
+      stopLobbyPreviewStream();
+      if (lkRoomRef.current) {
+        lkRoomRef.current.disconnect();
+        lkRoomRef.current = null;
+      }
       if (socketRef.current) {
         socketRef.current.disconnect();
-      }
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
   }, []);
 
-  // Push new video/audio tracks to all connected peers with automatic SDP renegotiation fallback
-  const syncStreamToPeers = async (newStream) => {
-    const entries = Object.entries(connectionsRef.current);
+  // Refresh local user's active LiveKit video track (ScreenShare takes priority over Camera)
+  const syncLocalLkTrack = (roomInstance) => {
+    const r = roomInstance || lkRoomRef.current;
+    if (!r || !r.localParticipant) return;
 
-    for (const [peerId, pc] of entries) {
-      if (peerId === socketIdRef.current || !pc) continue;
-      if (pc.signalingState === "closed" || pc.connectionState === "closed") {
-        continue;
-      }
+    const screenPub = r.localParticipant.getTrackPublication(
+      Track.Source.ScreenShare,
+    );
+    const camPub = r.localParticipant.getTrackPublication(Track.Source.Camera);
 
-      try {
-        let needsRenegotiation = false;
-        const senders = pc.getSenders ? pc.getSenders() : [];
-
-        for (const track of newStream.getTracks()) {
-          // Match sender by track.kind (or fallback to transceiver receiver track kind)
-          const existingSender = senders.find(
-            (s) => s.track && s.track.kind === track.kind,
-          );
-
-          if (existingSender) {
-            await existingSender.replaceTrack(track);
-          } else {
-            pc.addTrack(track, newStream);
-            needsRenegotiation = true;
-          }
-        }
-
-        if (needsRenegotiation) {
-          const offer = await pc.createOffer({
-            offerToReceiveAudio: true,
-            offerToReceiveVideo: true,
-          });
-          await pc.setLocalDescription(offer);
-          socketRef.current?.emit(
-            "signal",
-            peerId,
-            JSON.stringify({ sdp: pc.localDescription }),
-          );
-        }
-      } catch (err) {
-        console.error(`Error syncing stream to peer ${peerId}:`, err);
-      }
+    if (screenPub?.track && !screenPub.isMuted) {
+      setLocalLkVideoTrack(screenPub.track);
+    } else if (camPub?.track && !camPub.isMuted) {
+      setLocalLkVideoTrack(camPub.track);
+    } else {
+      setLocalLkVideoTrack(null);
     }
   };
 
-  // Toggle Microphone
-  const handleToggleAudio = (forcedState) => {
+  // Refresh a remote participant's video track in state
+  const syncRemoteParticipantTracks = (remoteParticipant) => {
+    if (!remoteParticipant) return;
+    const sid = remoteParticipant.identity;
+
+    const screenPub = remoteParticipant.getTrackPublication(
+      Track.Source.ScreenShare,
+    );
+    const camPub = remoteParticipant.getTrackPublication(Track.Source.Camera);
+
+    const activeTrack =
+      (screenPub?.track && !screenPub.isMuted ? screenPub.track : null) ||
+      (camPub?.track && !camPub.isMuted ? camPub.track : null);
+
+    setRemoteTracksBySocketId((prev) => ({
+      ...prev,
+      [sid]: activeTrack || null,
+    }));
+  };
+
+  // Connect to LiveKit SFU with AdaptiveStream, Dynacast, and Simulcast
+  const connectToLiveKitSFU = async (
+    livekitUrl,
+    livekitToken,
+    initialAudio,
+    initialVideo,
+  ) => {
+    if (!livekitUrl || !livekitToken) {
+      showToast(
+        "LiveKit credentials missing in backend .env. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET.",
+      );
+      return;
+    }
+
+    // Release lobby preview camera/mic handle so LiveKit can open them cleanly
+    stopLobbyPreviewStream();
+
+    if (lkRoomRef.current) {
+      await lkRoomRef.current.disconnect();
+      lkRoomRef.current = null;
+    }
+
+    const room = new Room({
+      // Accounts for Windows/Retina display scaling so tiles receive sharp HD layers
+      adaptiveStream: { pixelDensity: "screen" },
+      dynacast: true,
+      videoCaptureDefaults: {
+        facingMode: "user",
+        resolution: VideoPresets.h720.resolution,
+      },
+      audioCaptureDefaults: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      publishDefaults: {
+        // H.264 uses GPU hardware encoding/decoding instead of lagging the CPU
+        videoCodec: "h264",
+        backupCodec: true,
+        simulcast: true,
+        videoEncoding: {
+          maxBitrate: 1_700_000,
+          maxFramerate: 30,
+        },
+        // Remove blurry 180p floor; use sharp 540p and 360p fallback layers
+        videoSimulcastLayers: [VideoPresets.h540, VideoPresets.h360],
+        screenShareEncoding: ScreenSharePresets.h1080fps30.encoding,
+        screenShareSimulcastLayers: [VideoPresets.h720],
+        degradationPreference: "maintain-resolution",
+        dtx: true,
+        red: true,
+      },
+    });
+
+    lkRoomRef.current = room;
+
+    room
+      .on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        if (track.kind === Track.Kind.Audio) {
+          const audioEl = track.attach();
+          if (audioContainerRef.current) {
+            audioContainerRef.current.appendChild(audioEl);
+          }
+        } else if (track.kind === Track.Kind.Video) {
+          syncRemoteParticipantTracks(participant);
+        }
+      })
+      .on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+        track.detach().forEach((el) => el.remove());
+        if (track.kind === Track.Kind.Video) {
+          syncRemoteParticipantTracks(participant);
+        }
+      })
+      .on(RoomEvent.TrackMuted, (publication, participant) => {
+        if (participant.identity === room.localParticipant.identity) {
+          syncLocalLkTrack(room);
+        } else {
+          syncRemoteParticipantTracks(participant);
+        }
+      })
+      .on(RoomEvent.TrackUnmuted, (publication, participant) => {
+        if (participant.identity === room.localParticipant.identity) {
+          syncLocalLkTrack(room);
+        } else {
+          syncRemoteParticipantTracks(participant);
+        }
+      })
+      .on(RoomEvent.LocalTrackPublished, () => {
+        syncLocalLkTrack(room);
+      })
+      .on(RoomEvent.LocalTrackUnpublished, (publication) => {
+        if (publication.source === Track.Source.ScreenShare) {
+          setScreen(false);
+          setPinnedTileId((prev) => (prev === "local" ? null : prev));
+          socketRef.current?.emit("media-state-change", { screen: false });
+        }
+        syncLocalLkTrack(room);
+      })
+      .on(RoomEvent.ParticipantDisconnected, (participant) => {
+        setRemoteTracksBySocketId((prev) => {
+          const next = { ...prev };
+          delete next[participant.identity];
+          return next;
+        });
+      })
+      .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        const nextIds = speakers.map((s) => s.identity).sort();
+        setActiveSpeakers((prev) => {
+          if (
+            prev.length === nextIds.length &&
+            prev.every((id, idx) => id === nextIds[idx])
+          ) {
+            return prev;
+          }
+          return nextIds;
+        });
+      });
+
+    try {
+      await room.connect(livekitUrl, livekitToken);
+
+      // Sync any already-present remote participants in the SFU room
+      room.remoteParticipants.forEach((p) => {
+        syncRemoteParticipantTracks(p);
+        p.audioTrackPublications.forEach((pub) => {
+          if (pub.track && audioContainerRef.current) {
+            audioContainerRef.current.appendChild(pub.track.attach());
+          }
+        });
+      });
+
+      // Publish local microphone & camera if enabled
+      if (initialAudio && audioAvailable) {
+        await room.localParticipant.setMicrophoneEnabled(true).catch(() => {
+          setAudio(false);
+        });
+      }
+      if (initialVideo && videoAvailable) {
+        await room.localParticipant.setCameraEnabled(true).catch(() => {
+          setVideo(false);
+          showToast(
+            "Camera is in use by another application; joined with audio.",
+          );
+          socketRef.current?.emit("media-state-change", { video: false });
+        });
+      }
+
+      syncLocalLkTrack(room);
+    } catch (err) {
+      console.error("LiveKit SFU connection error:", err);
+      showToast("Failed to connect to media server. Check your network.");
+    }
+  };
+
+  // Toggle Microphone (Lobby + LiveKit SFU)
+  const handleToggleAudio = async (forcedState) => {
     const nextAudio = typeof forcedState === "boolean" ? forcedState : !audio;
 
     if (nextAudio && !isOrganizer && !permissions.allowMic) {
@@ -692,13 +778,16 @@ export default function VideoMeetComponent() {
       return;
     }
 
-    if (localStreamRef.current) {
-      localStreamRef.current.getAudioTracks().forEach((t) => {
-        t.enabled = nextAudio;
-      });
-    }
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getAudioTracks().forEach((t) => {
+    if (lkRoomRef.current?.localParticipant) {
+      try {
+        await lkRoomRef.current.localParticipant.setMicrophoneEnabled(
+          nextAudio,
+        );
+      } catch (e) {
+        console.error("Mic toggle error:", e);
+      }
+    } else if (lobbyPreviewStreamRef.current) {
+      lobbyPreviewStreamRef.current.getAudioTracks().forEach((t) => {
         t.enabled = nextAudio;
       });
     }
@@ -707,7 +796,7 @@ export default function VideoMeetComponent() {
     socketRef.current?.emit("media-state-change", { audio: nextAudio });
   };
 
-  // Toggle Camera
+  // Toggle Camera (Lobby + LiveKit SFU)
   const handleToggleVideo = async (forcedState) => {
     const nextVideo = typeof forcedState === "boolean" ? forcedState : !video;
 
@@ -716,220 +805,58 @@ export default function VideoMeetComponent() {
       return;
     }
 
-    // If user is currently screen sharing, update camera state without killing the screen track
-    if (screen) {
-      if (cameraStreamRef.current && videoAvailable) {
-        cameraStreamRef.current.getVideoTracks().forEach((t) => {
-          t.enabled = nextVideo;
-        });
-      }
-      setVideo(nextVideo);
-      socketRef.current?.emit("media-state-change", { video: nextVideo });
-      return;
-    }
-
-    if (nextVideo && !videoAvailable) {
-      // Try acquiring camera again in case another tab released it
+    if (lkRoomRef.current?.localParticipant) {
       try {
-        const camStream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-        });
-        const newVideoTrack = camStream.getVideoTracks()[0];
-        const audioTracks = localStreamRef.current
-          ? localStreamRef.current.getAudioTracks()
-          : [];
-        const updated = ensureCompleteStream(
-          new MediaStream([newVideoTrack, ...audioTracks]),
-        );
-        cameraStreamRef.current = updated;
-        localStreamRef.current = updated;
-        setActiveLocalStream(updated);
+        await lkRoomRef.current.localParticipant.setCameraEnabled(nextVideo);
         setVideoAvailable(true);
-        setVideo(true);
-        if (localVideoref.current) {
-          localVideoref.current.srcObject = updated;
-        }
-        await syncStreamToPeers(updated);
-        socketRef.current?.emit("media-state-change", { video: true });
-        return;
-      } catch {
-        showToast(
-          "Camera is unavailable or in use by another browser/application.",
-        );
+        syncLocalLkTrack(lkRoomRef.current);
+      } catch (e) {
+        console.error("Camera toggle error:", e);
+        showToast("Camera is unavailable or locked by another window.");
         return;
       }
-    }
-
-    if (localStreamRef.current) {
-      localStreamRef.current.getVideoTracks().forEach((t) => {
+    } else if (lobbyPreviewStreamRef.current) {
+      lobbyPreviewStreamRef.current.getVideoTracks().forEach((t) => {
         t.enabled = nextVideo;
       });
-      setActiveLocalStream(new MediaStream(localStreamRef.current.getTracks()));
     }
 
     setVideo(nextVideo);
     socketRef.current?.emit("media-state-change", { video: nextVideo });
   };
 
-  // Stop Screen Share & Restore Camera/Fallback Track
-  const stopScreenSharing = async () => {
-    try {
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach((t) => {
-          t.onended = null;
-          t.stop();
-        });
-        screenStreamRef.current = null;
-      }
-
-      let restoredVideoTrack = null;
-
-      // Check if we have a live camera track in cameraStreamRef
-      if (cameraStreamRef.current && videoAvailable) {
-        const camTracks = cameraStreamRef.current.getVideoTracks();
-        if (camTracks.length > 0 && camTracks[0].readyState === "live") {
-          restoredVideoTrack = camTracks[0];
-          restoredVideoTrack.enabled = video;
-        }
-      }
-
-      // If camera track ended, re-acquire if available
-      if (!restoredVideoTrack && videoAvailable) {
-        try {
-          const freshCam = await navigator.mediaDevices.getUserMedia({
-            video: true,
-          });
-          restoredVideoTrack = freshCam.getVideoTracks()[0];
-          restoredVideoTrack.enabled = video;
-        } catch {
-          restoredVideoTrack = createBlackTrack();
-        }
-      }
-
-      if (!restoredVideoTrack) {
-        restoredVideoTrack = createBlackTrack();
-      }
-
-      const existingAudio = localStreamRef.current
-        ? localStreamRef.current.getAudioTracks()
-        : [];
-
-      const restoredStream = ensureCompleteStream(
-        new MediaStream([restoredVideoTrack, ...existingAudio]),
-      );
-
-      cameraStreamRef.current = restoredStream;
-      localStreamRef.current = restoredStream;
-      window.localStream = restoredStream;
-      setActiveLocalStream(restoredStream);
-
-      await syncStreamToPeers(restoredStream);
-    } catch (err) {
-      console.error("Error stopping screen share:", err);
-    } finally {
-      setScreen(false);
-      setPinnedTileId((prev) => (prev === "local" ? null : prev));
-      socketRef.current?.emit("media-state-change", {
-        screen: false,
-        video,
-      });
-    }
-  };
-
-  // Toggle Screen Share
+  // Toggle Screen Share via LiveKit SFU
   const handleToggleScreen = async (forcedOff = false) => {
     const nextScreen = forcedOff ? false : !screen;
 
-    if (!nextScreen) {
-      await stopScreenSharing();
-      return;
-    }
-
-    if (!isOrganizer && !permissions.allowScreen) {
+    if (nextScreen && !isOrganizer && !permissions.allowScreen) {
       showToast("Screen sharing is disabled by the Organizer.");
       return;
     }
 
+    if (!lkRoomRef.current?.localParticipant) return;
+
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
-
-      const screenTrack = displayStream.getVideoTracks()[0];
-      if (!screenTrack) {
-        setScreen(false);
-        return;
-      }
-
-      screenTrack.enabled = true;
-      screenStreamRef.current = displayStream;
-
-      // Automatically stop sharing if user clicks browser's native "Stop sharing" bar
-      screenTrack.onended = () => {
-        stopScreenSharing();
-      };
-
-      const existingAudioTracks = localStreamRef.current
-        ? localStreamRef.current.getAudioTracks()
-        : [];
-
-      const combinedStream = ensureCompleteStream(
-        new MediaStream([screenTrack, ...existingAudioTracks]),
+      await lkRoomRef.current.localParticipant.setScreenShareEnabled(
+        nextScreen,
+        { audio: true },
       );
-
-      localStreamRef.current = combinedStream;
-      window.localStream = combinedStream;
-      setActiveLocalStream(combinedStream);
-
-      setScreen(true);
-      setPinnedTileId("local");
-      setFitContain(true);
-
-      await syncStreamToPeers(combinedStream);
-      socketRef.current?.emit("media-state-change", { screen: true });
+      setScreen(nextScreen);
+      if (nextScreen) {
+        setPinnedTileId("local");
+        setFitContain(true);
+      } else {
+        setPinnedTileId((prev) => (prev === "local" ? null : prev));
+      }
+      syncLocalLkTrack(lkRoomRef.current);
+      socketRef.current?.emit("media-state-change", { screen: nextScreen });
     } catch (err) {
       console.error("Screen share cancelled or failed:", err);
       setScreen(false);
     }
   };
 
-  // WebRTC Signaling Handler
-  const gotMessageFromServer = (fromId, message) => {
-    const signal = JSON.parse(message);
-    if (fromId === socketIdRef.current) return;
-
-    const pc = connectionsRef.current[fromId];
-    if (!pc) return;
-
-    if (signal.sdp) {
-      pc.setRemoteDescription(new RTCSessionDescription(signal.sdp))
-        .then(() => {
-          if (signal.sdp.type === "offer") {
-            pc.createAnswer()
-              .then((description) => {
-                pc.setLocalDescription(description).then(() => {
-                  socketRef.current.emit(
-                    "signal",
-                    fromId,
-                    JSON.stringify({ sdp: pc.localDescription }),
-                  );
-                });
-              })
-              .catch((e) => console.error(e));
-          }
-        })
-        .catch((e) => console.error(e));
-    }
-
-    if (signal.ice) {
-      pc.addIceCandidate(new RTCIceCandidate(signal.ice)).catch((e) =>
-        console.error(e),
-      );
-    }
-  };
-
-  // Connect to Socket.IO Server
+  // Connect to Socket.IO Control Plane
   const connectToSocketServer = () => {
     if (socketRef.current) {
       socketRef.current.removeAllListeners();
@@ -959,11 +886,10 @@ export default function VideoMeetComponent() {
       }
     });
 
-    socketRef.current.on("signal", gotMessageFromServer);
-
     socketRef.current.on("connect", () => {
       setConnecting(false);
       socketIdRef.current = socketRef.current.id;
+      setSocketId(socketRef.current.id);
       const userKey =
         userData?.username ||
         localStorage.getItem("userName") ||
@@ -1001,24 +927,43 @@ export default function VideoMeetComponent() {
       socketRef.current?.disconnect();
     });
 
-    socketRef.current.on("join-accepted", (payload) => {
+    socketRef.current.on("join-accepted", async (payload) => {
       setWaitingForApproval(false);
       setAskForUsername(false);
       setIsOrganizer(Boolean(payload.isOrganizer));
       setOrganizerSocketId(payload.organizerSocketId);
+
+      let initialMic = audio;
+      let initialCam = video;
+
       if (payload.permissions) {
         setPermissions(payload.permissions);
         if (!payload.isOrganizer) {
-          if (!payload.permissions.allowMic) handleToggleAudio(false);
-          if (!payload.permissions.allowCam) handleToggleVideo(false);
+          if (!payload.permissions.allowMic) {
+            initialMic = false;
+            setAudio(false);
+          }
+          if (!payload.permissions.allowCam) {
+            initialCam = false;
+            setVideo(false);
+          }
         }
       }
+
       if (Array.isArray(payload.participants)) {
         setParticipants(payload.participants);
       }
       if (Array.isArray(payload.messages)) {
         setMessages(payload.messages);
       }
+
+      // Connect to LiveKit SFU Media Plane
+      await connectToLiveKitSFU(
+        payload.livekitUrl,
+        payload.livekitToken,
+        initialMic,
+        initialCam,
+      );
     });
 
     socketRef.current.on("room-state-sync", (state) => {
@@ -1047,23 +992,13 @@ export default function VideoMeetComponent() {
       },
     );
 
-    socketRef.current.on("host-enforced-action", ({ type, reason }) => {
+    socketRef.current.on("host-enforced-action", async ({ type, reason }) => {
       if (type === "force-mute-mic") {
-        if (localStreamRef.current) {
-          localStreamRef.current.getAudioTracks().forEach((t) => {
-            t.enabled = false;
-          });
-        }
-        setAudio(false);
+        await handleToggleAudio(false);
       } else if (type === "force-disable-cam") {
-        if (!screen && localStreamRef.current) {
-          localStreamRef.current.getVideoTracks().forEach((t) => {
-            t.enabled = false;
-          });
-        }
-        setVideo(false);
+        await handleToggleVideo(false);
       } else if (type === "force-stop-screen") {
-        stopScreenSharing();
+        await handleToggleScreen(true);
       }
       if (reason) showToast(reason);
     });
@@ -1104,94 +1039,12 @@ export default function VideoMeetComponent() {
     );
 
     socketRef.current.on("user-left", (id) => {
-      if (connectionsRef.current[id]) {
-        connectionsRef.current[id].close();
-        delete connectionsRef.current[id];
-      }
-      setVideos((prev) => prev.filter((v) => v.socketId !== id));
-      setPinnedTileId((prev) => (prev === id ? null : prev));
-    });
-
-    socketRef.current.on("user-joined", (id, clients, participantList) => {
-      if (Array.isArray(participantList)) {
-        setParticipants(participantList);
-      }
-
-      // Ensure localStreamRef ALWAYS has 1 video track and 1 audio track before adding to peers
-      localStreamRef.current = ensureCompleteStream(localStreamRef.current);
-      setActiveLocalStream(localStreamRef.current);
-
-      clients.forEach((socketListId) => {
-        if (socketListId === socketIdRef.current) return;
-        if (connectionsRef.current[socketListId]) return;
-
-        const pc = new RTCPeerConnection(peerConfigConnections);
-        connectionsRef.current[socketListId] = pc;
-
-        pc.onicecandidate = (event) => {
-          if (event.candidate != null) {
-            socketRef.current.emit(
-              "signal",
-              socketListId,
-              JSON.stringify({ ice: event.candidate }),
-            );
-          }
-        };
-
-        pc.ontrack = (event) => {
-          let remoteStream = event.streams && event.streams[0];
-          if (!remoteStream) {
-            remoteStream = new MediaStream([event.track]);
-          }
-
-          setVideos((prev) => {
-            const exists = prev.some((v) => v.socketId === socketListId);
-            if (exists) {
-              return prev.map((v) =>
-                v.socketId === socketListId
-                  ? {
-                      ...v,
-                      stream: remoteStream,
-                      streamRevision: Date.now(),
-                    }
-                  : v,
-              );
-            }
-            return [
-              ...prev,
-              {
-                socketId: socketListId,
-                stream: remoteStream,
-                streamRevision: Date.now(),
-              },
-            ];
-          });
-        };
-
-        localStreamRef.current.getTracks().forEach((track) => {
-          pc.addTrack(track, localStreamRef.current);
-        });
+      setRemoteTracksBySocketId((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
       });
-
-      if (id === socketIdRef.current) {
-        Object.entries(connectionsRef.current).forEach(([peerId, pc]) => {
-          if (peerId === socketIdRef.current) return;
-          pc.createOffer({
-            offerToReceiveAudio: true,
-            offerToReceiveVideo: true,
-          })
-            .then((description) => {
-              pc.setLocalDescription(description).then(() => {
-                socketRef.current.emit(
-                  "signal",
-                  peerId,
-                  JSON.stringify({ sdp: pc.localDescription }),
-                );
-              });
-            })
-            .catch((e) => console.error(e));
-        });
-      }
+      setPinnedTileId((prev) => (prev === id ? null : prev));
     });
   };
 
@@ -1207,19 +1060,15 @@ export default function VideoMeetComponent() {
     const token = localStorage.getItem("token");
 
     try {
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => track.stop());
+      stopLobbyPreviewStream();
+      if (lkRoomRef.current) {
+        await lkRoomRef.current.disconnect();
+        lkRoomRef.current = null;
       }
       if (socketRef.current) {
         socketRef.current.disconnect();
       }
-      if (token) {
+      if (isOrganizer && token) {
         localStorage.removeItem("nexus_scheduled_meetings");
         localStorage.removeItem(`nexus_scheduled_${token}`);
         await axios.post(`${server}/api/meeting/complete/${code}`, { token });
@@ -1459,25 +1308,60 @@ export default function VideoMeetComponent() {
     );
   }
 
-  // ── 3. LIVE MEETING WORKSPACE ──
+  // ── 3. LIVE MEETING WORKSPACE (50-Camera LiveKit SFU Stage) ──
   const micLocked = !isOrganizer && !permissions.allowMic;
   const camLocked = !isOrganizer && !permissions.allowCam;
   const screenLocked = !isOrganizer && !permissions.allowScreen;
 
-  const totalCount = videos.length + 1;
-  const gridCountClass = totalCount <= 9 ? `count-${totalCount}` : "count-many";
+  // Remote participants list (everyone except self), sorted by Presenter -> Speaking -> Camera On -> Organizer
+  const remoteParticipantList = participants
+    .filter((p) => p.socketId !== socketIdRef.current)
+    .sort((a, b) => {
+      const scoreA =
+        (a.screen ? 8 : 0) +
+        (activeSpeakers.includes(a.socketId) ? 4 : 0) +
+        (a.video ? 2 : 0) +
+        (a.isOrganizer ? 1 : 0);
+      const scoreB =
+        (b.screen ? 8 : 0) +
+        (activeSpeakers.includes(b.socketId) ? 4 : 0) +
+        (b.video ? 2 : 0) +
+        (b.isOrganizer ? 1 : 0);
+      return scoreB - scoreA;
+    });
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(remoteParticipantList.length / TILES_PER_PAGE),
+  );
+  const safePage = Math.min(galleryPage, totalPages - 1);
+  const visibleRemoteParticipants = remoteParticipantList.slice(
+    safePage * TILES_PER_PAGE,
+    (safePage + 1) * TILES_PER_PAGE,
+  );
+
+  const visibleCount = visibleRemoteParticipants.length + 1;
+  const gridCountClass =
+    visibleCount <= 9 ? `count-${visibleCount}` : "count-many";
 
   const activePinnedId =
-    pinnedTileId === "local" || videos.some((v) => v.socketId === pinnedTileId)
+    pinnedTileId === "local" ||
+    remoteParticipantList.some((p) => p.socketId === pinnedTileId)
       ? pinnedTileId
       : null;
+
+  const visibleSidebarParticipants = remoteParticipantList
+    .filter((p) => p.socketId !== activePinnedId)
+    .slice(0, MAX_SIDEBAR_TILES);
 
   const renderLocalTile = (isPinnedView) => (
     <LocalVideoTile
       key="local"
-      stream={activeLocalStream}
+      lkVideoTrack={localLkVideoTrack}
+      fallbackStream={lobbyPreviewStreamRef.current}
       username={username}
       isOrganizer={isOrganizer}
+      isSpeaking={activeSpeakers.includes(socketIdRef.current)}
       audio={audio}
       video={video}
       screen={screen}
@@ -1489,23 +1373,32 @@ export default function VideoMeetComponent() {
     />
   );
 
-  const renderRemoteTile = (peer, isPinnedView) => (
-    <RemoteVideoTile
-      key={peer.socketId}
-      peer={peer}
-      participantMeta={participantMap[peer.socketId]}
-      isViewerOrganizer={isOrganizer}
-      isPinned={isPinnedView}
-      fitContain={fitContain}
-      onToggleFit={() => setFitContain((f) => !f)}
-      onTogglePin={handleTogglePin}
-      onModerate={handleModerateParticipant}
-      onDirectMessage={openDirectChatWith}
-    />
-  );
+  const renderRemoteTile = (participantObj, isPinnedView) => {
+    if (!participantObj) return null;
+    const sid = participantObj.socketId;
+    return (
+      <RemoteVideoTile
+        key={sid}
+        socketId={sid}
+        lkVideoTrack={remoteTracksBySocketId[sid] || null}
+        participantMeta={participantMap[sid] || participantObj}
+        isSpeaking={activeSpeakers.includes(sid)}
+        isViewerOrganizer={isOrganizer}
+        isPinned={isPinnedView}
+        fitContain={fitContain}
+        onToggleFit={() => setFitContain((f) => !f)}
+        onTogglePin={handleTogglePin}
+        onModerate={handleModerateParticipant}
+        onDirectMessage={openDirectChatWith}
+      />
+    );
+  };
 
   return (
     <div className="vm-room-container">
+      {/* Persistent Off-Screen Container for All 50 LiveKit Audio Streams */}
+      <div ref={audioContainerRef} style={{ display: "none" }} />
+
       {/* Toast Notification Banner */}
       {toastMessage && <div className="vm-toast-banner">{toastMessage}</div>}
 
@@ -1526,6 +1419,43 @@ export default function VideoMeetComponent() {
           </button>
           {isOrganizer && (
             <span className="vm-role-pill">You are the Organizer</span>
+          )}
+          {!activePinnedId && totalPages > 1 && (
+            <div className="vm-room-code-chip" style={{ gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setGalleryPage((p) => Math.max(0, p - 1))}
+                disabled={safePage === 0}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: safePage === 0 ? "#6b7280" : "#ffffff",
+                  cursor: safePage === 0 ? "default" : "pointer",
+                  fontWeight: 700,
+                }}
+              >
+                ‹
+              </button>
+              <span>
+                Page {safePage + 1}/{totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setGalleryPage((p) => Math.min(totalPages - 1, p + 1))
+                }
+                disabled={safePage >= totalPages - 1}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: safePage >= totalPages - 1 ? "#6b7280" : "#ffffff",
+                  cursor: safePage >= totalPages - 1 ? "default" : "pointer",
+                  fontWeight: 700,
+                }}
+              >
+                ›
+              </button>
+            </div>
           )}
           {activePinnedId && (
             <button
@@ -1568,31 +1498,33 @@ export default function VideoMeetComponent() {
         {activePinnedId ? (
           <div
             className={`vm-spotlight-stage ${
-              totalCount === 1 ? "single-user" : ""
+              remoteParticipantList.length === 0 ? "single-user" : ""
             }`}
           >
             <div className="vm-pinned-primary">
               {activePinnedId === "local"
                 ? renderLocalTile(true)
                 : renderRemoteTile(
-                    videos.find((v) => v.socketId === activePinnedId),
+                    remoteParticipantList.find(
+                      (p) => p.socketId === activePinnedId,
+                    ),
                     true,
                   )}
             </div>
 
-            {totalCount > 1 && (
+            {remoteParticipantList.length > 0 && (
               <div className="vm-filmstrip-sidebar">
                 {activePinnedId !== "local" && renderLocalTile(false)}
-                {videos
-                  .filter((v) => v.socketId !== activePinnedId)
-                  .map((peer) => renderRemoteTile(peer, false))}
+                {visibleSidebarParticipants.map((p) =>
+                  renderRemoteTile(p, false),
+                )}
               </div>
             )}
           </div>
         ) : (
           <div className={`vm-video-grid ${gridCountClass}`}>
             {renderLocalTile(false)}
-            {videos.map((peer) => renderRemoteTile(peer, false))}
+            {visibleRemoteParticipants.map((p) => renderRemoteTile(p, false))}
           </div>
         )}
 
@@ -2001,7 +1933,7 @@ export default function VideoMeetComponent() {
                       >
                         <option value="everyone">Everyone in Meeting</option>
                         {sortedParticipants
-                          .filter((p) => p.socketId !== socketIdRef.current)
+                          .filter((p) => p.socketId !== socketId)
                           .map((p) => (
                             <option key={p.socketId} value={p.socketId}>
                               {p.name}{" "}

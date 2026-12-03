@@ -1,13 +1,21 @@
 import { Server } from "socket.io";
+import { AccessToken } from "livekit-server-sdk";
 import Meeting from "../models/meeting.model.js";
 import { User } from "../models/users.model.js";
 
-const MAX_PARTICIPANTS_PER_ROOM = 30;
-const EARLY_JOIN_WINDOW_MS = 5 * 60 * 1000; // Participants can enter lobby 5 mins before scheduled time
+const MAX_PARTICIPANTS_PER_ROOM = 50;
+const EARLY_JOIN_WINDOW_MS = 5 * 60 * 1000;
+
+const ALLOWED_ORIGINS = [
+  "https://nexusmeetfrontend-wyus.onrender.com",
+  "http://localhost:5173",
+  "http://localhost:5174",
+];
 
 const rooms = {};
+const roomLoadPromises = {};
 const socketToRoom = {};
-const syncTimers = {}; // Debounce timers per roomId for bulk join bursts
+const syncTimers = {};
 
 const getRoomPath = (rawPath = "") => {
   try {
@@ -19,45 +27,82 @@ const getRoomPath = (rawPath = "") => {
   }
 };
 
-// Loads room metadata from MongoDB once and caches in memory
-const ensureRoomLoaded = async (roomId) => {
-  if (rooms[roomId]) return rooms[roomId];
+// Mints a short-lived LiveKit SFU JWT for the admitted participant
+const createLiveKitToken = async (roomId, identity, name) => {
+  const apiKey = process.env.LIVEKIT_API_KEY;
+  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  const wsUrl = process.env.LIVEKIT_URL;
 
-  let dbMeeting = null;
-  try {
-    dbMeeting = await Meeting.findOne({ meetingCode: roomId }).lean();
-  } catch (e) {
-    console.error("Meeting DB lookup error:", e);
+  if (!apiKey || !apiSecret || !wsUrl) {
+    console.warn(
+      "⚠️ LIVEKIT_API_KEY, LIVEKIT_API_SECRET, or LIVEKIT_URL missing in backend .env!",
+    );
+    return { token: null, url: null };
   }
 
+  const at = new AccessToken(apiKey, apiSecret, {
+    identity: String(identity),
+    name: String(name || "Participant"),
+    ttl: "6h",
+  });
+
+  at.addGrant({
+    roomJoin: true,
+    room: String(roomId),
+    canPublish: true,
+    canSubscribe: true,
+    canPublishData: true,
+  });
+
+  const jwt = await at.toJwt();
+  return { token: jwt, url: wsUrl };
+};
+
+// Atomic, race-free room loader
+const ensureRoomLoaded = async (roomId) => {
   if (rooms[roomId]) return rooms[roomId];
+  if (roomLoadPromises[roomId]) return roomLoadPromises[roomId];
 
-  rooms[roomId] = {
-    roomId,
-    title: dbMeeting?.title || "NexusMeet Session",
-    scheduledAt: dbMeeting?.scheduledAt
-      ? new Date(dbMeeting.scheduledAt)
-      : null,
-    isScheduled: Boolean(dbMeeting?.isScheduled),
-    organizerSocketId: null,
-    organizerKey: dbMeeting?.user_id || null,
-    organizerName: dbMeeting?.organizerName || "Organizer",
-    permissions: {
-      allowMic: true,
-      allowCam: true,
-      allowScreen: true,
-      chatMode: "everyone",
-      waitingRoomEnabled:
-        dbMeeting?.waitingRoomEnabled !== undefined
-          ? Boolean(dbMeeting.waitingRoomEnabled)
-          : true,
-    },
-    participants: {},
-    waitingList: {},
-    messages: [],
-  };
+  roomLoadPromises[roomId] = (async () => {
+    let dbMeeting = null;
+    try {
+      dbMeeting = await Meeting.findOne({ meetingCode: roomId }).lean();
+    } catch (e) {
+      console.error("Meeting DB lookup error:", e);
+    }
 
-  return rooms[roomId];
+    if (!rooms[roomId]) {
+      rooms[roomId] = {
+        roomId,
+        title: dbMeeting?.title || "NexusMeet Session",
+        scheduledAt: dbMeeting?.scheduledAt
+          ? new Date(dbMeeting.scheduledAt)
+          : null,
+        isScheduled: Boolean(dbMeeting?.isScheduled),
+        organizerSocketId: null,
+        organizerKey: dbMeeting?.user_id || null,
+        organizerName: dbMeeting?.organizerName || "Organizer",
+        permissions: {
+          allowMic: true,
+          allowCam: true,
+          allowScreen: true,
+          chatMode: "everyone",
+          waitingRoomEnabled:
+            dbMeeting?.waitingRoomEnabled !== undefined
+              ? Boolean(dbMeeting.waitingRoomEnabled)
+              : true,
+        },
+        participants: {},
+        waitingList: {},
+        messages: [],
+      };
+    }
+
+    delete roomLoadPromises[roomId];
+    return rooms[roomId];
+  })();
+
+  return roomLoadPromises[roomId];
 };
 
 // Coalesces rapid bursts of joins/updates into a single broadcast per 150ms
@@ -89,7 +134,7 @@ const scheduleRoomSync = (io, roomId) => {
 export const connectToSocket = (server) => {
   const io = new Server(server, {
     cors: {
-      origin: "*",
+      origin: ALLOWED_ORIGINS,
       methods: ["GET", "POST"],
       allowedHeaders: ["*"],
       credentials: true,
@@ -99,7 +144,7 @@ export const connectToSocket = (server) => {
     maxHttpBufferSize: 1e6,
   });
 
-  const admitParticipantToRoom = (socket, roomId, userMeta) => {
+  const admitParticipantToRoom = async (socket, roomId, userMeta) => {
     const room = rooms[roomId];
     if (!room) return;
 
@@ -132,6 +177,18 @@ export const connectToSocket = (server) => {
     const existingSocketIds = Object.keys(room.participants);
     const participantList = Object.values(room.participants);
 
+    // Mint LiveKit SFU token for this participant
+    let livekitCredentials = { token: null, url: null };
+    try {
+      livekitCredentials = await createLiveKitToken(
+        roomId,
+        socket.id,
+        name || "Participant",
+      );
+    } catch (err) {
+      console.error("Failed to generate LiveKit token:", err);
+    }
+
     io.to(socket.id).emit("join-accepted", {
       socketId: socket.id,
       title: room.title,
@@ -140,6 +197,8 @@ export const connectToSocket = (server) => {
       organizerSocketId: room.organizerSocketId,
       permissions: room.permissions,
       participants: participantList,
+      livekitToken: livekitCredentials.token,
+      livekitUrl: livekitCredentials.url,
       messages: room.messages.filter(
         (m) =>
           m.scope === "everyone" ||
@@ -175,7 +234,6 @@ export const connectToSocket = (server) => {
       const initialAudio = payload?.audio !== undefined ? payload.audio : true;
       const initialVideo = payload?.video !== undefined ? payload.video : true;
 
-      // Resolve token to DB username so the Organizer is always recognized
       if (token) {
         try {
           const dbUser = await User.findOne({ token })
@@ -214,7 +272,6 @@ export const connectToSocket = (server) => {
         isOrganizer = true;
       }
 
-      // Check Scheduled Start Time Gate for non-organizers
       if (room.isScheduled && room.scheduledAt && !isOrganizer) {
         const now = Date.now();
         const startMs = new Date(room.scheduledAt).getTime();
@@ -230,9 +287,8 @@ export const connectToSocket = (server) => {
         }
       }
 
-      // If Organizer OR waiting room is disabled, admit immediately
       if (isOrganizer || !room.permissions.waitingRoomEnabled) {
-        admitParticipantToRoom(socket, roomId, {
+        await admitParticipantToRoom(socket, roomId, {
           name,
           userKey,
           isOrganizer,
@@ -242,7 +298,6 @@ export const connectToSocket = (server) => {
         return;
       }
 
-      // Place in Waiting Room
       room.waitingList[socket.id] = {
         socketId: socket.id,
         name,
@@ -268,7 +323,6 @@ export const connectToSocket = (server) => {
       scheduleRoomSync(io, roomId);
     });
 
-    // Bulk & Individual Waiting Room Approval
     socket.on("host-handle-waiting", ({ targetSocketId, action }) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
@@ -287,7 +341,7 @@ export const connectToSocket = (server) => {
             } else if (rooms[roomId]) {
               delete rooms[roomId].waitingList[waitingUser.socketId];
             }
-          }, index * 40);
+          }, index * 30);
         });
         scheduleRoomSync(io, roomId);
         return;
@@ -345,7 +399,6 @@ export const connectToSocket = (server) => {
           : Boolean(screen && room.permissions.allowScreen);
 
         if (nextScreen) {
-          // Ensure only one active presenter flag at a time
           Object.values(room.participants).forEach((p) => {
             if (p.socketId !== socket.id) p.screen = false;
           });
@@ -577,11 +630,14 @@ export const connectToSocket = (server) => {
         });
 
         if (wasOrganizer) {
-          room.organizerSocketId = null;
-          Meeting.updateMany(
-            { meetingCode: roomId },
-            { $set: { status: "completed", isScheduled: false } },
-          ).catch(() => {});
+          const remainingIds = Object.keys(room.participants);
+          if (remainingIds.length > 0) {
+            const nextHostSid = remainingIds[0];
+            room.organizerSocketId = nextHostSid;
+            room.participants[nextHostSid].isOrganizer = true;
+          } else {
+            room.organizerSocketId = null;
+          }
         }
       }
 
@@ -594,6 +650,10 @@ export const connectToSocket = (server) => {
           delete syncTimers[roomId];
         }
         delete rooms[roomId];
+        Meeting.updateMany(
+          { meetingCode: roomId },
+          { $set: { status: "completed", isScheduled: false } },
+        ).catch(() => {});
       } else {
         scheduleRoomSync(io, roomId);
       }

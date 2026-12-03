@@ -19,6 +19,7 @@
     "express": "^5.2.1",
     "google-auth-library": "^11.3.3",
     "http-status": "^2.1.0",
+    "livekit-server-sdk": "^2.19.3",
     "mongoose": "^9.9.1",
     "nodemon": "^3.1.14",
     "socket.io": "^4.8.3"

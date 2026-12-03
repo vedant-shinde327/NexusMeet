@@ -39,11 +39,16 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transform: scaleX(-1);
+  /* transform: scaleX(-1); */
 }
 
 .video-hidden {
   display: none !important;
+}
+
+.vm-video-element.video-hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .vm-lobby-avatar {
@@ -449,9 +454,9 @@
   object-fit: cover;
 }
 
-.local-tile .vm-video-element {
+/* .local-tile .vm-video-element {
   transform: scaleX(-1);
-}
+} */
 
 .vm-avatar-fallback {
   display: flex;
@@ -1258,10 +1263,10 @@
   background: #07080a;
 }
 
-.vm-video-element.mirror-video,
+/* .vm-video-element.mirror-video,
 .vm-lobby-video.mirror-video {
   transform: scaleX(-1);
-}
+} */
 
 /* When pinned or sharing screen, Fit mode prevents any edge cropping */
 .vm-video-element.fit-contain {
@@ -1336,6 +1341,20 @@
   color: #10b981;
   border-color: rgba(16, 185, 129, 0.4);
   background: rgba(16, 185, 129, 0.14);
+}
+
+/* Default: zero mirroring on all video elements (cameras and screen shares) */
+.vm-video-element,
+.vm-lobby-video,
+.local-tile .vm-video-element {
+  transform: none;
+}
+
+/* Mirror ONLY when explicitly requested via the .mirror-video class */
+.vm-video-element.mirror-video,
+.vm-lobby-video.mirror-video,
+.local-tile .vm-video-element.mirror-video {
+  transform: scaleX(-1);
 }
 
 /* Responsive fallback on narrow mobile screens */
