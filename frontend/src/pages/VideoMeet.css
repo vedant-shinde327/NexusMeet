@@ -1436,65 +1436,78 @@
 
 /* ── Mobile Responsive Rules (390×844 Zero Overflow, >=44px Touch Targets) ── */
 @media (max-width: 768px) {
+  /* Pinned View on Mobile: ONLY the pinned screen fills 100% of the stage */
   .vm-spotlight-stage {
-    grid-template-columns: repeat(7, 152px) 1fr;
-    grid-template-rows: 3fr 1fr;
-    overflow-x: auto;
-    overflow-y: hidden;
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
   }
 
   .vm-spotlight-stage .vm-video-tile.is-pinned-tile {
-    grid-column: 1 / -1;
+    grid-column: 1;
     grid-row: 1;
     width: 100%;
     height: 100%;
+    max-height: none;
   }
 
   .vm-spotlight-stage .vm-video-tile:not(.is-pinned-tile) {
-    grid-column: auto;
-    grid-row: 2;
-    width: 152px;
-    height: 100%;
-    min-height: 86px;
-    max-height: 100%;
+    display: none;
   }
 
-  /* 1 Participant: Full-width single tile */
+  /* Mobile Gallery Grid */
+  .vm-video-grid {
+    gap: 8px;
+    overflow-y: auto;
+  }
+
+  /* 1 Participant: Full stage */
   .vm-video-grid.count-1 {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr);
   }
 
-  /* 2 Participants: Stacked top & bottom (1 col × 2 rows) instead of 2 vertical strips */
+  /* 2 Participants: Stacked top & bottom (fits full screen without vertical strips) */
   .vm-video-grid.count-2 {
     grid-template-columns: 1fr;
     grid-template-rows: repeat(2, minmax(0, 1fr));
   }
 
-  /* 3–4 Participants: Clean 2×2 grid */
+  /* 3–4 Participants: 2×2 square boxes */
   .vm-video-grid.count-3,
   .vm-video-grid.count-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    align-content: center;
   }
 
-  /* 5–6 Participants: 2 cols × 3 rows */
+  .vm-video-grid.count-3 .vm-video-tile,
+  .vm-video-grid.count-4 .vm-video-tile {
+    height: auto;
+    aspect-ratio: 1 / 1;
+  }
+
+  /* 5+ Participants: Scrollable 2-column square boxes */
   .vm-video-grid.count-5,
-  .vm-video-grid.count-6 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(3, minmax(0, 1fr));
-  }
-
-  /* 7+ Participants: 2-column scrollable grid */
+  .vm-video-grid.count-6,
   .vm-video-grid.count-7,
   .vm-video-grid.count-8,
   .vm-video-grid.count-9,
   .vm-video-grid.count-many {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: none;
-    grid-auto-rows: minmax(160px, 1fr);
+    grid-auto-rows: auto;
     align-content: start;
-    overflow-y: auto;
+  }
+
+  .vm-video-grid.count-5 .vm-video-tile,
+  .vm-video-grid.count-6 .vm-video-tile,
+  .vm-video-grid.count-7 .vm-video-tile,
+  .vm-video-grid.count-8 .vm-video-tile,
+  .vm-video-grid.count-9 .vm-video-tile,
+  .vm-video-grid.count-many .vm-video-tile {
+    height: auto;
+    aspect-ratio: 1 / 1;
   }
 }
 
