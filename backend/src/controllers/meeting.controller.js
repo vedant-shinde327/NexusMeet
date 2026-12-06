@@ -197,27 +197,51 @@ export const completeMeeting = async (req, res) => {
 export const getMeetingDetails = async (req, res) => {
   try {
     const { code } = req.params;
-    const meeting = await Meeting.findOne({
+    if (!code) {
+      return res.status(400).json({ message: "Invalid meeting link." });
+    }
+
+    // Check if this meeting code was already ended/completed
+    const completed = await Meeting.findOne({
       meetingCode: code,
-      organizerToken: { $ne: "" },
-    }).lean();
+      status: "completed",
+    })
+      .select("title status scheduledAt organizerName")
+      .lean();
+
+    if (completed) {
+      return res.status(200).json({
+        exists: true,
+        status: "completed",
+        title: completed.title || "NexusMeet Session",
+        message: "This meeting has already ended.",
+      });
+    }
+
+    const meeting = await Meeting.findOne({ meetingCode: code })
+      .sort({ createdAt: -1 })
+      .select("title status scheduledAt isScheduled organizerName")
+      .lean();
 
     if (!meeting) {
-      return res.status(200).json({
-        meetingCode: code,
-        title: "Instant Meeting",
-        scheduledAt: new Date(),
-        isScheduled: false,
-        existsInDb: false,
+      return res.status(404).json({
+        exists: false,
+        status: "invalid",
+        message: "Invalid meeting link. This meeting does not exist.",
       });
     }
 
     return res.status(200).json({
-      ...meeting,
-      existsInDb: true,
+      exists: true,
+      status: meeting.status || "active",
+      title: meeting.title || "NexusMeet Session",
+      scheduledAt: meeting.scheduledAt || null,
+      isScheduled: Boolean(meeting.isScheduled),
+      organizerName: meeting.organizerName || "Organizer",
     });
-  } catch (error) {
-    return res.status(500).json({ message: "Error looking up meeting" });
+  } catch (err) {
+    console.error("getMeetingDetails error:", err);
+    return res.status(500).json({ message: "Failed to check meeting link." });
   }
 };
 

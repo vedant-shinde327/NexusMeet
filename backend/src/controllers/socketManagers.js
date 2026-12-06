@@ -281,6 +281,44 @@ export const connectToSocket = (server) => {
         }
       }
 
+      // Block completed meetings before loading or creating an in-memory room
+      try {
+        const completedDoc = await Meeting.findOne({
+          meetingCode: roomId,
+          status: "completed",
+        })
+          .select("title status")
+          .lean();
+
+        if (completedDoc) {
+          socket.emit("meeting-unavailable", {
+            reason: "completed",
+            title: completedDoc.title || "NexusMeet Session",
+            message:
+              "This meeting has already ended. Please create a new meeting or request a new link.",
+          });
+          return;
+        }
+
+        // Optional strict check: reject random/fake links not created in DB
+        if (!rooms[roomId] && !wantsOrganizer) {
+          const existingDoc = await Meeting.findOne({ meetingCode: roomId })
+            .select("_id")
+            .lean();
+          if (!existingDoc) {
+            socket.emit("meeting-unavailable", {
+              reason: "invalid",
+              title: "Invalid Meeting Link",
+              message:
+                "This meeting link is invalid or does not exist. Check the code and try again.",
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        console.error("Meeting status check error:", err);
+      }
+
       const room = await ensureRoomLoaded(roomId);
       socketToRoom[socket.id] = roomId;
 

@@ -144,6 +144,7 @@ export default function VideoMeetComponent() {
 
   const [meetingTitle, setMeetingTitle] = useState("NexusMeet Session");
   const [scheduledInfo, setScheduledInfo] = useState(null);
+  const [meetingClosedInfo, setMeetingClosedInfo] = useState(null);
   const [countdownText, setCountdownText] = useState("");
 
   // Stable refs for memoized callbacks & keyboard shortcuts
@@ -219,9 +220,30 @@ export default function VideoMeetComponent() {
       .get(`${server}/api/meeting/details/${code}`)
       .then((res) => {
         if (res.data?.title) setMeetingTitle(res.data.title);
+        if (res.data?.status === "completed") {
+          stopLobbyPreviewStream();
+          setMeetingClosedInfo({
+            reason: "completed",
+            title: res.data.title || "Meeting Ended",
+            message:
+              res.data.message ||
+              "This meeting has already ended and can no longer be joined.",
+          });
+        }
       })
-      .catch(() => {});
-  }, [getRoomCode]);
+      .catch((err) => {
+        if (err.response?.status === 404 && !location.state?.isNewMeeting) {
+          stopLobbyPreviewStream();
+          setMeetingClosedInfo({
+            reason: "invalid",
+            title: "Invalid Meeting Link",
+            message:
+              err.response?.data?.message ||
+              "This meeting link is invalid or does not exist.",
+          });
+        }
+      });
+  }, []);
 
   // Auto-Pin Presenter When Screen Sharing Starts
   useEffect(() => {
@@ -287,7 +309,11 @@ export default function VideoMeetComponent() {
       stopLobbyPreviewStream();
 
       const videoConstraint = overrideCamId
-        ? { deviceId: { exact: overrideCamId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        ? {
+            deviceId: { exact: overrideCamId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          }
         : { width: { ideal: 1280 }, height: { ideal: 720 } };
       const audioConstraint = overrideMicId
         ? { deviceId: { exact: overrideMicId } }
@@ -374,7 +400,11 @@ export default function VideoMeetComponent() {
 
   // Keep local lobby video tag synced when stream/preview mounts
   useEffect(() => {
-    if (askForUsername && localVideoref.current && lobbyPreviewStreamRef.current) {
+    if (
+      askForUsername &&
+      localVideoref.current &&
+      lobbyPreviewStreamRef.current
+    ) {
       if (localVideoref.current.srcObject !== lobbyPreviewStreamRef.current) {
         localVideoref.current.srcObject = lobbyPreviewStreamRef.current;
       }
@@ -578,7 +608,9 @@ export default function VideoMeetComponent() {
         setAudioBlocked(!room.canPlaybackAudio);
 
         if (selDevices.audiooutput) {
-          room.switchActiveDevice("audiooutput", selDevices.audiooutput).catch(() => {});
+          room
+            .switchActiveDevice("audiooutput", selDevices.audiooutput)
+            .catch(() => {});
         }
 
         // Sync any already-present remote participants in the SFU room
@@ -769,8 +801,14 @@ export default function VideoMeetComponent() {
           showToast("Failed to switch media device.");
         }
       } else if (kind === "videoinput" || kind === "audioinput") {
-        const nextCam = kind === "videoinput" ? deviceId : selectedDevicesRef.current.videoinput;
-        const nextMic = kind === "audioinput" ? deviceId : selectedDevicesRef.current.audioinput;
+        const nextCam =
+          kind === "videoinput"
+            ? deviceId
+            : selectedDevicesRef.current.videoinput;
+        const nextMic =
+          kind === "audioinput"
+            ? deviceId
+            : selectedDevicesRef.current.audioinput;
         await initLobbyPreview(nextCam, nextMic);
       }
     },
@@ -925,7 +963,9 @@ export default function VideoMeetComponent() {
       if (arg1 && typeof arg1 === "object" && arg1.participant) {
         const { participant } = arg1;
         setParticipants((prev) => {
-          const idx = prev.findIndex((p) => p.socketId === participant.socketId);
+          const idx = prev.findIndex(
+            (p) => p.socketId === participant.socketId,
+          );
           if (idx !== -1) {
             const next = [...prev];
             next[idx] = participant;
@@ -941,7 +981,13 @@ export default function VideoMeetComponent() {
     // Lightweight delta state update for mic/cam/screen toggles
     socketRef.current.on(
       "participant-media-updated",
-      ({ socketId: sid, audio: a, video: v, screen: s, clearedScreenSocketId }) => {
+      ({
+        socketId: sid,
+        audio: a,
+        video: v,
+        screen: s,
+        clearedScreenSocketId,
+      }) => {
         setParticipants((prev) =>
           prev.map((p) => {
             if (p.socketId === sid) {
@@ -1059,6 +1105,15 @@ export default function VideoMeetComponent() {
         return next;
       });
       setPinnedTileId((prev) => (prev === id ? null : prev));
+    });
+
+    socketRef.current.on("meeting-unavailable", (info) => {
+      stopLobbyPreviewStream();
+      setWaitingForApproval(false);
+      setAskForUsername(false);
+      setConnecting(false);
+      setMeetingClosedInfo(info);
+      socketRef.current?.disconnect();
     });
   }, [
     connectToLiveKitSFU,
@@ -1329,6 +1384,33 @@ export default function VideoMeetComponent() {
     );
   }
 
+  // ── -1. COMPLETED OR INVALID MEETING LINK VIEW ──
+  if (meetingClosedInfo) {
+    return (
+      <div className="vm-lobby-wrapper">
+        <div className="vm-waiting-card">
+          <div className="vm-lobby-badge">
+            {meetingClosedInfo.reason === "completed"
+              ? "Meeting Completed"
+              : "Invalid Link"}
+          </div>
+          <h2>{meetingClosedInfo.title || "Meeting Unavailable"}</h2>
+          <p>{meetingClosedInfo.message}</p>
+          <button
+            type="button"
+            className="vm-lobby-join-btn"
+            style={{ marginTop: "8px" }}
+            onClick={() =>
+              navigate(localStorage.getItem("token") ? "/home" : "/")
+            }
+          >
+            Back to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // ── 1. SCHEDULED MEETING NOT STARTED YET VIEW ──
   if (scheduledInfo) {
     return (
@@ -1490,7 +1572,8 @@ export default function VideoMeetComponent() {
               required
             />
 
-            {(devices.audioinput.length > 0 || devices.videoinput.length > 0) && (
+            {(devices.audioinput.length > 0 ||
+              devices.videoinput.length > 0) && (
               <div className="vm-lobby-devices">
                 {devices.audioinput.length > 0 && (
                   <select
