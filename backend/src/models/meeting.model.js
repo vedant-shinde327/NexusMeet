@@ -1,5 +1,31 @@
 import mongoose, { Schema } from "mongoose";
 
+const executionRecordSchema = new Schema(
+  {
+    language: { type: String, required: true },
+    executedBy: { type: String, required: true },
+    stdout: { type: String, default: "" },
+    stderr: { type: String, default: "" },
+    exitCode: { type: Number, default: 0 },
+    ranAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
+
+const integrityEventSchema = new Schema(
+  {
+    username: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["tab_hidden", "window_blur", "large_paste"],
+      required: true,
+    },
+    detail: { type: String, default: "" },
+    timestamp: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
+
 const meetingSchema = new Schema(
   {
     user_id: {
@@ -46,6 +72,22 @@ const meetingSchema = new Schema(
       default: "history",
       index: true,
     },
+
+    vault: {
+      codeUsed: {type: Boolean, default: false},
+      codeLanguage: {type: String, default: "javascript"},
+      finalCode: {type: String, default: ""},
+      executionHistory: {type: [executionRecordSchema], default: []},
+      interviewModeUsed: {type: Boolean, default: false},
+      integrityEvents: {type: [integrityEventSchema], default: []},
+      meetingNotes: {type: String, default: ""},
+      sharedLinks: {type: [{url: String, sharedBy: String, sharedAt: Date}], default: []},
+      chatSnapshot: {
+        type: [{sender: String, message: String, timestamp: Date}],
+        default: [],
+      },
+    },
+
     date: {
       type: Date,
       default: Date.now,
@@ -61,6 +103,7 @@ meetingSchema.index({ meetingCode: 1, organizerToken: 1 });
 meetingSchema.index({ user_id: 1, date: -1 });
 
 const Meeting = mongoose.model("Meeting", meetingSchema);
+const ExecutionRecord = mongoose.model("ExecutionRecord", executionRecordSchema);
+const Event = mongoose.model("Event", integrityEventSchema);
 
-export { Meeting };
-export default Meeting;
+export { Meeting, ExecutionRecord, Event };

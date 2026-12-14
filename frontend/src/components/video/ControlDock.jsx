@@ -12,6 +12,7 @@ import SettingsIcon from "@mui/icons-material/Settings";
 import StopScreenShareIcon from "@mui/icons-material/StopScreenShare";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import VideocamOffIcon from "@mui/icons-material/VideocamOff";
+import CodeIcon from "@mui/icons-material/Code";
 
 const ControlDock = memo(function ControlDock({
   audio,
@@ -36,6 +37,8 @@ const ControlDock = memo(function ControlDock({
   onToggleDeviceMenu,
   onSwitchDevice,
   onEndCall,
+  isCodeMode,
+  onToggleCodeMode,
 }) {
   return (
     <div className="vm-dock-wrapper">
@@ -249,6 +252,16 @@ const ControlDock = memo(function ControlDock({
             <span>Host</span>
           </button>
         )}
+
+        <button
+          type="button"
+          className={`vm-dock-btn ${isCodeMode ? "active-green" : ""}`}
+          onClick={onToggleCodeMode}
+          title="Collaborative Code Arena"
+        >
+          <CodeIcon />
+          <span>Code</span>
+        </button>
 
         <button
           type="button"

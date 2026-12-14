@@ -13,6 +13,7 @@ import mongoose from "mongoose";
 import cors from "cors";
 import authRoutes from "./src/routes/users.route.js";
 import meetingRoutes from "./src/routes/meeting.route.js";
+import codeRoutes from "./src/routes/code.routes.js";
 
 const app = express();
 const server = createServer(app);
@@ -54,6 +55,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/meeting", meetingRoutes);
+app.use("/api/code", codeRoutes);
 
 const start = async () => {
   try {

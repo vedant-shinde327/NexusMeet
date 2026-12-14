@@ -1434,6 +1434,43 @@
   font-variant-numeric: tabular-nums;
 }
 
+.vm-stage-wrapper {
+  flex: 1;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Append to frontend/src/pages/VideoMeet.css */
+.vm-stage-with-code {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 68%) minmax(260px, 32%);
+  gap: 12px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.vm-stage-with-code .vm-video-grid {
+  grid-template-columns: 1fr !important;
+  grid-auto-rows: minmax(150px, 1fr);
+  overflow-y: auto;
+}
+
+@media (max-width: 820px) {
+  .vm-stage-with-code {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) 150px;
+  }
+  .vm-stage-with-code .vm-video-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
 /* ── Mobile Responsive Rules (390×844 Zero Overflow, >=44px Touch Targets) ── */
 @media (max-width: 768px) {
   /* Pinned View on Mobile: ONLY the pinned screen fills 100% of the stage */

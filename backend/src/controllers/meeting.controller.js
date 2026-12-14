@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import Meeting from "../models/meeting.model.js";
+import {Meeting} from "../models/meeting.model.js";
 import { User } from "../models/users.model.js";
 
 const generateMeetCode = () => {

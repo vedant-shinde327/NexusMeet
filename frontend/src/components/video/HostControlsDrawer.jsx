@@ -8,6 +8,9 @@ const HostControlsDrawer = memo(function HostControlsDrawer({
   onWaitingDecision,
   onUpdatePermission,
   onModerate,
+  allowGuestWrite = false,
+  allowGuestRun = false,
+  onUpdateCodePermissions,
 }) {
   return (
     <div className="vm-drawer-body">
@@ -83,9 +86,7 @@ const HostControlsDrawer = memo(function HostControlsDrawer({
           <input
             type="checkbox"
             checked={permissions.allowMic}
-            onChange={(e) =>
-              onUpdatePermission({ allowMic: e.target.checked })
-            }
+            onChange={(e) => onUpdatePermission({ allowMic: e.target.checked })}
           />
         </label>
 
@@ -99,9 +100,7 @@ const HostControlsDrawer = memo(function HostControlsDrawer({
           <input
             type="checkbox"
             checked={permissions.allowCam}
-            onChange={(e) =>
-              onUpdatePermission({ allowCam: e.target.checked })
-            }
+            onChange={(e) => onUpdatePermission({ allowCam: e.target.checked })}
           />
         </label>
 
@@ -121,14 +120,45 @@ const HostControlsDrawer = memo(function HostControlsDrawer({
           />
         </label>
 
+        {/* Inside HostControlsDrawer.jsx -> Participant Permissions */}
+        <label className="vm-switch-row">
+          <div>
+            <span className="vm-switch-title">Allow Code Editing</span>
+            <span className="vm-switch-desc">
+              Let participants write in the Collaborative Code Arena
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(allowGuestWrite)}
+            onChange={(e) =>
+              onUpdateCodePermissions({ allowGuestWrite: e.target.checked })
+            }
+          />
+        </label>
+
+        <label className="vm-switch-row">
+          <div>
+            <span className="vm-switch-title">Allow Code Execution</span>
+            <span className="vm-switch-title">
+              Let participants run code in the shared sandbox
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(allowGuestRun)}
+            onChange={(e) =>
+              onUpdateCodePermissions({ allowGuestRun: e.target.checked })
+            }
+          />
+        </label>
+
         <div className="vm-chat-mode-control">
           <span className="vm-switch-title">Meeting Chat Permissions</span>
           <select
             className="vm-select"
             value={permissions.chatMode}
-            onChange={(e) =>
-              onUpdatePermission({ chatMode: e.target.value })
-            }
+            onChange={(e) => onUpdatePermission({ chatMode: e.target.value })}
           >
             <option value="everyone">Everyone (Public & Direct Chat)</option>
             <option value="host_only">Direct to Organizer Only</option>

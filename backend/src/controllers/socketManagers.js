@@ -1,6 +1,7 @@
-import { Server } from "socket.io";
 import { AccessToken } from "livekit-server-sdk";
-import Meeting from "../models/meeting.model.js";
+import { Server } from "socket.io";
+import * as Y from "yjs";
+import { Meeting } from "../models/meeting.model.js";
 import { User } from "../models/users.model.js";
 
 const MAX_PARTICIPANTS_PER_ROOM = 50;
@@ -18,6 +19,92 @@ const rooms = {};
 const roomLoadPromises = {};
 const socketToRoom = {};
 const syncTimers = {};
+
+const STARTER_SNIPPETS = {
+  javascript: `// NexusMeet Collaborative Code Arena (JavaScript)\nfunction solve(input) {\n  console.log("Hello from NexusMeet!", input);\n}\n\nsolve("Ready to code");\n`,
+  python: `# NexusMeet Collaborative Code Arena (Python)\ndef solve():\n    print("Hello from NexusMeet!")\n\nif __name__ == "__main__":\n    solve()\n`,
+  cpp: `// NexusMeet Collaborative Code Arena (C++)\n#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << "Hello from NexusMeet!" << endl;\n    return 0;\n}\n`,
+  java: `// NexusMeet Collaborative Code Arena (Java)\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello from NexusMeet!");\n    }\n}\n`,
+  c: `// NexusMeet Collaborative Code Arena (C)\n#include <stdio.h>\n\nint main() {\n    printf("Hello from NexusMeet!\\n");\n    return 0;\n}\n`,
+};
+
+// backend/src/controllers/socketManagers.js
+
+// backend/src/controllers/socketManagers.js
+export function checkRoomCodeAccess(roomId, user, socketId) {
+  const room = rooms[roomId];
+  if (!room) return { allowed: true, isOrganizer: false };
+
+  const normalize = (v) => String(v || "").trim().toLowerCase();
+  const dbUsername = normalize(user?.username);
+  const dbName = normalize(user?.name);
+  const userToken = user?.token;
+
+  // Match by in-memory organizer token or live organizer socket ID
+  const matchesToken = Boolean(userToken && room.organizerToken && room.organizerToken === userToken);
+  const matchesSocketId = Boolean(socketId && room.organizerSocketId && socketId === room.organizerSocketId);
+
+  // Use Object.entries so we inspect the actual socketId key (`sid`), not just `p.socketId`
+  const matchesParticipant = Object.entries(room.participants || {}).some(([sid, p]) => {
+    const isHostEntry = sid === room.organizerSocketId || Boolean(p?.isOrganizer);
+    if (!isHostEntry) return false;
+
+    const pName = normalize(p?.username || p?.name);
+    return (
+      (socketId && sid === socketId) ||
+      (userToken && p?.token === userToken) ||
+      (dbUsername && pName === dbUsername) ||
+      (dbName && pName === dbName)
+    );
+  });
+
+  if (matchesToken || matchesSocketId || matchesParticipant) {
+    return { allowed: true, isOrganizer: true };
+  }
+
+  return {
+    allowed: Boolean(room.code?.allowGuestRun),
+    isOrganizer: false,
+  };
+}
+
+function isRoomHost(room, socket) {
+  if (!room || !socket) return false;
+  return (
+    socket.id === room.organizerSocketId ||
+    Boolean(room.participants?.[socket.id]?.isOrganizer)
+  );
+}
+
+function toUint8Array(data) {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (Array.isArray(data)) return new Uint8Array(data);
+  if (data.type === "Buffer" && Array.isArray(data.data))
+    return new Uint8Array(data.data);
+  if (typeof data === "object") return new Uint8Array(Object.values(data));
+  return null;
+}
+
+function ensureRoomCodeState(room) {
+  if (!room.code) {
+    const yDoc = new Y.Doc();
+    yDoc.getText("monaco").insert(0, STARTER_SNIPPETS.javascript);
+    room.code = {
+      isOpen: false,
+      language: "javascript",
+      allowGuestWrite: false,
+      allowGuestRun: false,
+      interviewMode: false,
+      yDoc,
+      lastOutput: null,
+      executionHistory: [],
+      integrityEvents: [],
+    };
+  }
+  return room.code;
+}
 
 const getRoomPath = (rawPath = "") => {
   try {
@@ -536,102 +623,127 @@ export const connectToSocket = (server) => {
       scheduleRoomSync(io, roomId);
     });
 
-    socket.on("host-moderate-participant", ({ targetSocketId, action } = {}) => {
-      const roomId = socketToRoom[socket.id];
-      const room = rooms[roomId];
-      if (!room || room.organizerSocketId !== socket.id) return;
+    socket.on(
+      "host-moderate-participant",
+      ({ targetSocketId, action } = {}) => {
+        const roomId = socketToRoom[socket.id];
+        const room = rooms[roomId];
+        if (!room || room.organizerSocketId !== socket.id) return;
 
-      if (action === "mute-all") {
-        Object.values(room.participants).forEach((p) => {
-          if (!p.isOrganizer) {
-            p.audio = false;
-            io.to(p.socketId).emit("host-enforced-action", {
-              type: "force-mute-mic",
-              reason: "Organizer muted everyone.",
-            });
-          }
-        });
-        scheduleRoomSync(io, roomId);
-        return;
-      }
-
-      if (action === "end-meeting-for-all") {
-        Meeting.updateMany(
-          { meetingCode: roomId },
-          { $set: { status: "completed", isScheduled: false } },
-        ).catch(() => {});
-
-        io.to(roomId).emit("meeting-ended-by-host", {
-          message: "The Organizer has ended the meeting for everyone.",
-        });
-        Object.keys(room.participants).forEach((sid) => {
-          io.sockets.sockets.get(sid)?.leave(roomId);
-          delete socketToRoom[sid];
-        });
-        Object.keys(room.waitingList).forEach((sid) => {
-          io.to(sid).emit("meeting-ended-by-host", {
-            message: "The meeting has ended.",
+        if (action === "mute-all") {
+          Object.values(room.participants).forEach((p) => {
+            if (!p.isOrganizer) {
+              p.audio = false;
+              io.to(p.socketId).emit("host-enforced-action", {
+                type: "force-mute-mic",
+                reason: "Organizer muted everyone.",
+              });
+            }
           });
-          delete socketToRoom[sid];
-        });
-        if (syncTimers[roomId]) {
-          clearTimeout(syncTimers[roomId]);
-          delete syncTimers[roomId];
+          scheduleRoomSync(io, roomId);
+          return;
         }
-        delete rooms[roomId];
-        return;
-      }
 
-      const target = room.participants[targetSocketId];
-      if (!target || target.isOrganizer) return;
+        if (action === "end-meeting-for-all") {
+          Meeting.updateMany(
+            { meetingCode: roomId },
+            { $set: { status: "completed", isScheduled: false } },
+          ).catch(() => {});
 
-      if (action === "mute-mic") {
-        target.audio = false;
-        io.to(targetSocketId).emit("host-enforced-action", {
-          type: "force-mute-mic",
-          reason: "The Organizer muted your microphone.",
-        });
-        io.to(roomId).emit("participant-media-updated", {
-          socketId: targetSocketId,
-          audio: target.audio,
-          video: target.video,
-          screen: target.screen,
-        });
-      } else if (action === "disable-cam") {
-        target.video = false;
-        io.to(targetSocketId).emit("host-enforced-action", {
-          type: "force-disable-cam",
-          reason: "The Organizer turned off your camera.",
-        });
-        io.to(roomId).emit("participant-media-updated", {
-          socketId: targetSocketId,
-          audio: target.audio,
-          video: target.video,
-          screen: target.screen,
-        });
-      } else if (action === "stop-screen") {
-        target.screen = false;
-        io.to(targetSocketId).emit("host-enforced-action", {
-          type: "force-stop-screen",
-          reason: "The Organizer stopped your screen share.",
-        });
-        io.to(roomId).emit("participant-media-updated", {
-          socketId: targetSocketId,
-          audio: target.audio,
-          video: target.video,
-          screen: target.screen,
-        });
-      } else if (action === "kick") {
-        delete room.participants[targetSocketId];
-        delete socketToRoom[targetSocketId];
-        io.sockets.sockets.get(targetSocketId)?.leave(roomId);
+          io.to(roomId).emit("meeting-ended-by-host", {
+            message: "The Organizer has ended the meeting for everyone.",
+          });
+          Object.keys(room.participants).forEach((sid) => {
+            io.sockets.sockets.get(sid)?.leave(roomId);
+            delete socketToRoom[sid];
+          });
+          Object.keys(room.waitingList).forEach((sid) => {
+            io.to(sid).emit("meeting-ended-by-host", {
+              message: "The meeting has ended.",
+            });
+            delete socketToRoom[sid];
+          });
+          if (syncTimers[roomId]) {
+            clearTimeout(syncTimers[roomId]);
+            delete syncTimers[roomId];
+          }
 
-        io.to(targetSocketId).emit("kicked-from-room", {
-          message: "You have been removed from the meeting by the Organizer.",
-        });
-        io.to(roomId).emit("user-left", targetSocketId);
-      }
-    });
+          // 3. Inside your existing "End Meeting for All" handler before cleaning up rooms[roomId]:
+          const vaultUpdate = {};
+          if (room.code) {
+            vaultUpdate["vault.codeUsed"] = true;
+            vaultUpdate["vault.codeLanguage"] = room.code.language;
+            vaultUpdate["vault.finalCode"] = room.code.yDoc
+              .getText("monaco")
+              .toString();
+            vaultUpdate["vault.executionHistory"] = room.code.executionHistory;
+            vaultUpdate["vault.interviewModeUsed"] = room.code.interviewMode;
+            vaultUpdate["vault.integrityEvents"] = room.code.integrityEvents;
+            room.code.yDoc.destroy(); // Free CRDT memory cleanly!
+          }
+
+          Meeting.updateMany(
+            { meetingCode: roomId },
+            {
+              $set: { status: "completed", isScheduled: false, ...vaultUpdate },
+            },
+          );
+
+          delete rooms[roomId];
+          return;
+        }
+
+        const target = room.participants[targetSocketId];
+        if (!target || target.isOrganizer) return;
+
+        if (action === "mute-mic") {
+          target.audio = false;
+          io.to(targetSocketId).emit("host-enforced-action", {
+            type: "force-mute-mic",
+            reason: "The Organizer muted your microphone.",
+          });
+          io.to(roomId).emit("participant-media-updated", {
+            socketId: targetSocketId,
+            audio: target.audio,
+            video: target.video,
+            screen: target.screen,
+          });
+        } else if (action === "disable-cam") {
+          target.video = false;
+          io.to(targetSocketId).emit("host-enforced-action", {
+            type: "force-disable-cam",
+            reason: "The Organizer turned off your camera.",
+          });
+          io.to(roomId).emit("participant-media-updated", {
+            socketId: targetSocketId,
+            audio: target.audio,
+            video: target.video,
+            screen: target.screen,
+          });
+        } else if (action === "stop-screen") {
+          target.screen = false;
+          io.to(targetSocketId).emit("host-enforced-action", {
+            type: "force-stop-screen",
+            reason: "The Organizer stopped your screen share.",
+          });
+          io.to(roomId).emit("participant-media-updated", {
+            socketId: targetSocketId,
+            audio: target.audio,
+            video: target.video,
+            screen: target.screen,
+          });
+        } else if (action === "kick") {
+          delete room.participants[targetSocketId];
+          delete socketToRoom[targetSocketId];
+          io.sockets.sockets.get(targetSocketId)?.leave(roomId);
+
+          io.to(targetSocketId).emit("kicked-from-room", {
+            message: "You have been removed from the meeting by the Organizer.",
+          });
+          io.to(roomId).emit("user-left", targetSocketId);
+        }
+      },
+    );
 
     socket.on("chat-message", (data, senderName, options = {}) => {
       const roomId = socketToRoom[socket.id];
@@ -761,6 +873,197 @@ export const connectToSocket = (server) => {
         scheduleRoomSync(io, roomId);
       } else if (wasWaiting) {
         notifyHostWaitingList(io, room);
+      }
+    });
+
+    // HOST-ONLY: Open or close Code Arena for the whole room
+    socket.on("code:toggle-mode", ({ roomId, isOpen }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+      if (!isRoomHost(room, socket)) return; // Participants cannot open/close for everyone
+
+      socket.join(roomId);
+      const codeState = ensureRoomCodeState(room);
+      codeState.isOpen = Boolean(isOpen);
+
+      io.to(roomId).emit("code:mode-updated", {
+        isOpen: codeState.isOpen,
+        language: codeState.language,
+        allowGuestWrite: codeState.allowGuestWrite,
+        allowGuestRun: codeState.allowGuestRun,
+        interviewMode: codeState.interviewMode,
+        toggledBy: room.participants[socket.id].username,
+      });
+    });
+
+    // Late-joiner check: tells a newly joined user if Code Arena is already open
+    socket.on("code:get-mode", ({ roomId }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+      socket.join(roomId);
+      if (!room.code) return;
+
+      socket.emit("code:mode-updated", {
+        isOpen: room.code.isOpen,
+        language: room.code.language,
+        allowGuestWrite: room.code.allowGuestWrite,
+        allowGuestRun: room.code.allowGuestRun,
+        interviewMode: room.code.interviewMode,
+        toggledBy: null, // silent sync on join (no toast)
+      });
+    });
+
+    // Full CRDT state snapshot when CodeArena mounts or reconnects
+    socket.on("code:sync-request", ({ roomId }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+
+      socket.join(roomId); // Guarantee this socket receives room broadcasts
+      const codeState = ensureRoomCodeState(room);
+      const fullUpdate = Y.encodeStateAsUpdate(codeState.yDoc);
+
+      socket.emit("code:sync-response", {
+        update: Buffer.from(fullUpdate),
+        language: codeState.language,
+        allowGuestWrite: codeState.allowGuestWrite,
+        allowGuestRun: codeState.allowGuestRun,
+        interviewMode: codeState.interviewMode,
+        lastOutput: codeState.lastOutput,
+        integrityEvents: isRoomHost(room, socket)
+          ? codeState.integrityEvents
+          : [],
+      });
+    });
+
+    // Relay binary Yjs CRDT delta immediately (O(1) broadcast, zero full-file sends)
+    socket.on("code:yjs-update", ({ roomId, update }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+      const codeState = ensureRoomCodeState(room);
+
+      const isHost = isRoomHost(room, socket);
+      if (!isHost && !codeState.allowGuestWrite) return;
+
+      try {
+        const uint8 = toUint8Array(update);
+        if (!uint8 || uint8.length === 0) return;
+        Y.applyUpdate(codeState.yDoc, uint8);
+        socket
+          .to(roomId)
+          .emit("code:yjs-update", { update: Buffer.from(uint8) });
+      } catch (err) {
+        console.error("[code:yjs-update] failed:", err.message);
+      }
+    });
+
+    // Relay live remote cursor & selection awareness
+    socket.on("code:awareness-update", ({ roomId, update }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+      const uint8 = toUint8Array(update);
+      if (!uint8 || uint8.length === 0) return;
+      socket
+        .to(roomId)
+        .emit("code:awareness-update", { update: Buffer.from(uint8) });
+    });
+
+    // Language switch + optional starter template reset
+    socket.on(
+      "code:change-language",
+      ({ roomId, language, loadTemplate = false }) => {
+        const room = rooms[roomId];
+        if (!room || !room.participants?.[socket.id]) return;
+        if (!STARTER_SNIPPETS[language]) return;
+        const codeState = ensureRoomCodeState(room);
+
+        if (!isRoomHost(room, socket) && !codeState.allowGuestWrite) return;
+
+        codeState.language = language;
+        if (loadTemplate) {
+          const yText = codeState.yDoc.getText("monaco");
+          codeState.yDoc.transact(() => {
+            yText.delete(0, yText.length);
+            yText.insert(0, STARTER_SNIPPETS[language]);
+          });
+          const fullUpdate = Y.encodeStateAsUpdate(codeState.yDoc);
+          io.to(roomId).emit("code:yjs-update", {
+            update: Buffer.from(fullUpdate),
+          });
+        }
+
+        io.to(roomId).emit("code:language-updated", {
+          language,
+          changedBy: room.participants[socket.id].username,
+        });
+      },
+    );
+
+    // Broadcast sandbox run output to all participants
+    socket.on("code:broadcast-output", ({ roomId, result }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id] || !result) return;
+      const codeState = ensureRoomCodeState(room);
+
+      if (!isRoomHost(room, socket) && !codeState.allowGuestRun) return;
+
+      codeState.lastOutput = result;
+      codeState.executionHistory.push({
+        language: result.language,
+        executedBy: result.executedBy || room.participants[socket.id].username,
+        stdout: result.stdout || "",
+        stderr: result.stderr || "",
+        exitCode: result.exitCode ?? 0,
+        ranAt: new Date(),
+      });
+      if (codeState.executionHistory.length > 15)
+        codeState.executionHistory.shift();
+
+      io.to(roomId).emit("code:output-updated", { result });
+    });
+
+    // HOST-ONLY: Toggle Guest Write, Guest Run, and Interview Mode
+    socket.on(
+      "code:host-settings",
+      ({ roomId, allowGuestWrite, allowGuestRun, interviewMode }) => {
+        const room = rooms[roomId];
+        if (!room || !isRoomHost(room, socket)) return;
+        const codeState = ensureRoomCodeState(room);
+
+        if (typeof allowGuestWrite === "boolean")
+          codeState.allowGuestWrite = allowGuestWrite;
+        if (typeof allowGuestRun === "boolean")
+          codeState.allowGuestRun = allowGuestRun;
+        if (typeof interviewMode === "boolean")
+          codeState.interviewMode = interviewMode;
+
+        io.to(roomId).emit("code:settings-updated", {
+          allowGuestWrite: codeState.allowGuestWrite,
+          allowGuestRun: codeState.allowGuestRun,
+          interviewMode: codeState.interviewMode,
+        });
+      },
+    );
+
+    // Candidate telemetry -> Routed exclusively to Organizer
+    socket.on("interview:signal", ({ roomId, type, detail = "" }) => {
+      const room = rooms[roomId];
+      if (!room || !room.participants?.[socket.id]) return;
+      if (isRoomHost(room, socket)) return;
+      const codeState = room.code;
+      if (!codeState?.interviewMode) return;
+
+      const event = {
+        username: room.participants[socket.id].username,
+        type,
+        detail: String(detail).slice(0, 120),
+        timestamp: new Date().toISOString(),
+      };
+      codeState.integrityEvents.push(event);
+      if (codeState.integrityEvents.length > 50)
+        codeState.integrityEvents.shift();
+
+      if (room.organizerSocketId) {
+        io.to(room.organizerSocketId).emit("interview:signal-received", event);
       }
     });
   });
