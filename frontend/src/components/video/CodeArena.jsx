@@ -102,7 +102,7 @@ const CodeArena = memo(function CodeArena({
       // Broadcast result so every participant sees the same execution output
       socketRef.current?.emit("code:broadcast-output", {
         roomId,
-        result: res.data,
+        result: { ...res.data, code },
       });
     } catch (err) {
       console.error("[CodeArena] execute error:", err);

@@ -104,6 +104,19 @@ const addToHistory = async (req, res) => {
       .json({ message: "Token and meeting_code are required" });
   }
 
+const meeting = await Meeting.findOneAndUpdate(
+  { user_id: user.username, meetingCode: meeting_code },
+  {
+    $set: { date: new Date() },
+    $setOnInsert: {
+      user_id: user.username,
+      meetingCode: meeting_code,
+      expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+    },
+  },
+  { upsert: true, new: true }
+);
+
   try {
     const user = await User.findOne({ token }).select("username").lean();
     if (!user) {

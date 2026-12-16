@@ -803,6 +803,8 @@ export default function VideoMeetComponent() {
       return;
     }
 
+    console.log("[Code click]", { isOrganizer, isCodeMode, roomId: getRoomCode(), connected: socketRef.current?.connected });
+    
     // Participant: can only hide/show locally while Host's Code Arena is active
     if (isCodeMode) {
       setIsCodeMinimized((prev) => !prev);
@@ -1501,6 +1503,15 @@ export default function VideoMeetComponent() {
           >
             Back to Dashboard
           </button>
+
+          <button
+            type="button"
+            className="vm-btn-primary"
+            onClick={() => navigate(`/vault/${getRoomCode()}`)}
+          >
+            Open Post-Meeting Vault →
+          </button>
+
         </div>
       </div>
     );

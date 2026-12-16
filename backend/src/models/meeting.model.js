@@ -8,6 +8,7 @@ const executionRecordSchema = new Schema(
     stderr: { type: String, default: "" },
     exitCode: { type: Number, default: 0 },
     ranAt: { type: Date, default: Date.now },
+    code: { type: String, default: "" },
   },
   { _id: false },
 );
@@ -24,6 +25,20 @@ const integrityEventSchema = new Schema(
     timestamp: { type: Date, default: Date.now },
   },
   { _id: false },
+);
+
+const attendanceRecordSchema = new Schema(
+  {
+    username: {type: String, required: true},
+    displayName: {type: String, required: true},
+    role: {type: String, enum: ["Host", "Participant",], default: "Participant"},
+    firstJoinedAt: {type: Date, required: true},
+    lastLeftAt: {type: Date},
+    durationSec: {type: Number, default: 0},
+    attendancePercent: {type: Number, default: 0},
+    status: {type: String, enum: ["Present", "Partial"], default: "Partial"},
+  },
+  { _id: false}
 );
 
 const meetingSchema = new Schema(
@@ -74,6 +89,12 @@ const meetingSchema = new Schema(
     },
 
     vault: {
+      startedAt: {type: Date, default: null},
+      endedAt: {type: Date, default: null},
+      durationSec: {type: Number, default: 0},
+      attendeeUsername: {type: [String], default: []},
+      attendance: {type: [attendanceRecordSchema], default: []},
+
       codeUsed: {type: Boolean, default: false},
       codeLanguage: {type: String, default: "javascript"},
       finalCode: {type: String, default: ""},
@@ -85,6 +106,23 @@ const meetingSchema = new Schema(
       chatSnapshot: {
         type: [{sender: String, message: String, timestamp: Date}],
         default: [],
+      },
+
+      meetingNotes: {type: String, default: ""},
+      hostPrivateNotes: {type: String, default: ""},
+      sharedLinks: {
+        type: [{url: String, sharedBy: String, sharedAt: Date}],
+        default: [],
+      },
+    },
+
+    expiresAt: {
+      type: Date,
+      default: function() {
+        if(this.isScheduled && this.scheduledAt) {
+          return new Date(new Date(this.scheduledAt).getTime() + 48 * 60 * 60 * 1000);
+        }
+        return new Date(Date.now() + 48 * 60 * 60 * 1000);
       },
     },
 
@@ -101,9 +139,14 @@ meetingSchema.index({ user_id: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
 meetingSchema.index({ organizerToken: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
 meetingSchema.index({ meetingCode: 1, organizerToken: 1 });
 meetingSchema.index({ user_id: 1, date: -1 });
+meetingSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const Meeting = mongoose.model("Meeting", meetingSchema);
 const ExecutionRecord = mongoose.model("ExecutionRecord", executionRecordSchema);
 const Event = mongoose.model("Event", integrityEventSchema);
+const AttendanceRecord = mongoose.model(
+  "AttendanceRecord",
+  attendanceRecordSchema,
+);
 
-export { Meeting, ExecutionRecord, Event };
+export { Meeting, ExecutionRecord, Event, AttendanceRecord };

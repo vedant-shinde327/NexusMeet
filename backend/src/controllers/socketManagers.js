@@ -28,35 +28,298 @@ const STARTER_SNIPPETS = {
   c: `// NexusMeet Collaborative Code Arena (C)\n#include <stdio.h>\n\nint main() {\n    printf("Hello from NexusMeet!\\n");\n    return 0;\n}\n`,
 };
 
-// backend/src/controllers/socketManagers.js
+const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/gi;
+const MAX_CHAT_SNAPSHOT = 500;
+const MAX_SHARED_LINKS = 100;
 
-// backend/src/controllers/socketManagers.js
+function extractUrls(text = "") {
+  const matches = String(text).match(URL_REGEX) || [];
+  return matches
+    .map((u) => u.replace(/[.,);:!?]+$/, ""))
+    .filter((u) => u.length >= 10 && u.length <= 2048);
+}
+
+function resolveParticipantName(participant, fallback = "") {
+  const candidate =
+    participant?.displayName ||
+    participant?.name ||
+    participant?.username ||
+    participant?.userName ||
+    fallback;
+  return String(candidate || "").trim();
+}
+
+function ensureRoomVaultTrackers(room) {
+  if (!room.vaultTrackers) {
+    room.vaultTrackers = {
+      startedAt: new Date(),
+      attendanceMap: new Map(),
+      attendeeUsernames: new Set(),
+      chatLog: [],
+      sharedLinksMap: new Map(),
+    };
+  } else {
+    if (!room.vaultTrackers.attendanceMap)
+      room.vaultTrackers.attendanceMap = new Map();
+    if (!room.vaultTrackers.attendeeUsernames)
+      room.vaultTrackers.attendeeUsernames = new Set();
+    if (!room.vaultTrackers.chatLog) room.vaultTrackers.chatLog = [];
+    if (!room.vaultTrackers.sharedLinksMap)
+      room.vaultTrackers.sharedLinksMap = new Map();
+  }
+  return room.vaultTrackers;
+}
+
+function recordAttendanceJoin(
+  room,
+  socketId,
+  { username, displayName, isOrganizer = false } = {},
+) {
+  try {
+    if (!room || !socketId) return;
+    const trackers = ensureRoomVaultTrackers(room);
+    const stored = room.participants?.[socketId];
+
+    const resolvedDisplay =
+      String(displayName || "").trim() ||
+      resolveParticipantName(stored) ||
+      String(username || "").trim() ||
+      `Guest-${String(socketId).slice(-4)}`;
+
+    const resolvedUser =
+      String(username || "").trim() ||
+      String(stored?.accountUsername || stored?.username || "").trim() ||
+      resolvedDisplay;
+
+    const role = isOrganizer ? "Host" : "Participant";
+    const normUser = resolvedUser.toLowerCase();
+    const normDisplay = resolvedDisplay.toLowerCase();
+
+    // Separate key per role (and per socketId for anonymous guests) so 2 users NEVER merge into 1
+    const isGenericGuest =
+      !normUser || normUser === "guest" || normUser.startsWith("guest-");
+    const key = isGenericGuest
+      ? `socket:${socketId}`
+      : `${role.toLowerCase()}:${normUser}`;
+
+    if (normUser && !isGenericGuest) trackers.attendeeUsernames.add(normUser);
+    if (normDisplay && normDisplay !== "guest")
+      trackers.attendeeUsernames.add(normDisplay);
+
+    const now = new Date();
+    let entry = trackers.attendanceMap.get(key);
+    if (!entry) {
+      entry = {
+        username: resolvedUser,
+        displayName: resolvedDisplay,
+        role,
+        firstJoinedAt: now,
+        lastLeftAt: null,
+        totalSec: 0,
+        activeSockets: new Map(),
+      };
+      trackers.attendanceMap.set(key, entry);
+    } else {
+      // Upgrade display name if a real name arrives later
+      if (resolvedDisplay && !resolvedDisplay.startsWith("Guest-")) {
+        entry.displayName = resolvedDisplay;
+      }
+      if (isOrganizer) entry.role = "Host";
+    }
+
+    if (!entry.activeSockets.has(socketId)) {
+      entry.activeSockets.set(socketId, Date.now());
+    }
+  } catch (err) {
+    console.error("[recordAttendanceJoin] error (non-fatal):", err.message);
+  }
+}
+
+function recordAttendanceLeave(room, socketId) {
+  try {
+    const trackers = room?.vaultTrackers;
+    if (!trackers?.attendanceMap || !socketId) return;
+    const nowMs = Date.now();
+
+    for (const entry of trackers.attendanceMap.values()) {
+      if (entry.activeSockets.has(socketId)) {
+        const joinedMs = entry.activeSockets.get(socketId);
+        entry.activeSockets.delete(socketId);
+        const elapsedSec = Math.max(1, Math.round((nowMs - joinedMs) / 1000));
+        entry.totalSec += elapsedSec;
+        entry.lastLeftAt = new Date(nowMs);
+      }
+    }
+  } catch (err) {
+    console.error("[recordAttendanceLeave] error (non-fatal):", err.message);
+  }
+}
+
+function recordChatMessage(room, sender, message) {
+  if (!room || !message) return;
+  const trackers = ensureRoomVaultTrackers(room);
+  const cleanMsg = String(message).trim();
+  if (!cleanMsg) return;
+
+  const timestamp = new Date();
+  trackers.chatLog.push({
+    sender: String(sender || "Guest").slice(0, 80),
+    message: cleanMsg.slice(0, 2000),
+    timestamp,
+  });
+  if (trackers.chatLog.length > MAX_CHAT_SNAPSHOT) {
+    trackers.chatLog.shift();
+  }
+
+  for (const url of extractUrls(cleanMsg)) {
+    if (
+      !trackers.sharedLinksMap.has(url) &&
+      trackers.sharedLinksMap.size < MAX_SHARED_LINKS
+    ) {
+      trackers.sharedLinksMap.set(url, {
+        url,
+        sharedBy: String(sender || "Guest").slice(0, 80),
+        sharedAt: timestamp,
+      });
+    }
+  }
+}
+
+async function persistRoomVault(roomId, room, { markCompleted = false } = {}) {
+  if (!room) return;
+  // CRITICAL: Once End Meeting for All saves the Vault, do not let later disconnects overwrite it
+  if (room.vaultFinalized && !markCompleted) return;
+  if (markCompleted) room.vaultFinalized = true;
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const trackers = room.vaultTrackers;
+
+  const startedAt = trackers?.startedAt || now;
+  const meetingDurationSec = Math.max(
+    1,
+    Math.round((nowMs - startedAt.getTime()) / 1000),
+  );
+
+  const attendanceEntries = trackers?.attendanceMap
+    ? Array.from(trackers.attendanceMap.values())
+    : [];
+
+  const attendance = attendanceEntries.map((entry) => {
+    let extraActiveSec = 0;
+    for (const joinedMs of entry.activeSockets.values()) {
+      extraActiveSec = Math.max(
+        extraActiveSec,
+        Math.round((nowMs - joinedMs) / 1000),
+      );
+    }
+    const durationSec = Math.min(
+      meetingDurationSec,
+      entry.totalSec + extraActiveSec,
+    );
+    const attendancePercent = Math.min(
+      100,
+      Math.round((durationSec / meetingDurationSec) * 100),
+    );
+    return {
+      username: entry.username || entry.displayName || "Participant",
+      displayName: entry.displayName || entry.username || "Participant",
+      role: entry.role || "Participant",
+      firstJoinedAt: entry.firstJoinedAt || startedAt,
+      lastLeftAt: entry.activeSockets.size > 0 ? now : entry.lastLeftAt || now,
+      durationSec,
+      attendancePercent,
+      status: attendancePercent >= 75 ? "Present" : "Partial",
+    };
+  });
+
+  attendance.sort((a, b) => {
+    if (a.role !== b.role) return a.role === "Host" ? -1 : 1;
+    return b.durationSec - a.durationSec;
+  });
+
+  const updateSet = {
+    expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+    "vault.startedAt": startedAt,
+    "vault.endedAt": now,
+    "vault.durationSec": meetingDurationSec,
+    "vault.attendeeUsernames": trackers?.attendeeUsernames
+      ? Array.from(trackers.attendeeUsernames)
+      : [],
+    "vault.attendance": attendance,
+    "vault.chatSnapshot": Array.isArray(trackers?.chatLog)
+      ? trackers.chatLog
+      : [],
+    "vault.sharedLinks": trackers?.sharedLinksMap
+      ? Array.from(trackers.sharedLinksMap.values())
+      : [],
+  };
+
+  if (room.code && room.code.yDoc) {
+    try {
+      updateSet["vault.codeUsed"] = true;
+      updateSet["vault.codeLanguage"] = room.code.language;
+      updateSet["vault.finalCode"] = room.code.yDoc
+        .getText("monaco")
+        .toString();
+      updateSet["vault.executionHistory"] = room.code.executionHistory || [];
+      updateSet["vault.interviewModeUsed"] = Boolean(room.code.interviewMode);
+      updateSet["vault.integrityEvents"] = room.code.integrityEvents || [];
+    } catch (err) {
+      console.error("[persistRoomVault] yDoc read skipped:", err.message);
+    }
+  }
+
+  if (markCompleted) {
+    updateSet.status = "completed";
+    updateSet.isScheduled = false;
+  }
+  try {
+    const res = await Meeting.updateMany({ meetingCode: roomId }, { $set: updateSet });
+    console.log(
+      `[persistRoomVault] room=${roomId} matched=${res.matchedCount} attendees=${attendance.length} codeUsed=${Boolean(updateSet["vault.codeUsed"])}`
+    );
+  } catch (err) {
+    console.error(`[persistRoomVault] DB write failed for ${roomId}:`, err.message);
+  }
+}
+
 export function checkRoomCodeAccess(roomId, user, socketId) {
   const room = rooms[roomId];
   if (!room) return { allowed: true, isOrganizer: false };
 
-  const normalize = (v) => String(v || "").trim().toLowerCase();
+  const normalize = (v) =>
+    String(v || "")
+      .trim()
+      .toLowerCase();
   const dbUsername = normalize(user?.username);
   const dbName = normalize(user?.name);
   const userToken = user?.token;
 
   // Match by in-memory organizer token or live organizer socket ID
-  const matchesToken = Boolean(userToken && room.organizerToken && room.organizerToken === userToken);
-  const matchesSocketId = Boolean(socketId && room.organizerSocketId && socketId === room.organizerSocketId);
+  const matchesToken = Boolean(
+    userToken && room.organizerToken && room.organizerToken === userToken,
+  );
+  const matchesSocketId = Boolean(
+    socketId && room.organizerSocketId && socketId === room.organizerSocketId,
+  );
 
   // Use Object.entries so we inspect the actual socketId key (`sid`), not just `p.socketId`
-  const matchesParticipant = Object.entries(room.participants || {}).some(([sid, p]) => {
-    const isHostEntry = sid === room.organizerSocketId || Boolean(p?.isOrganizer);
-    if (!isHostEntry) return false;
+  const matchesParticipant = Object.entries(room.participants || {}).some(
+    ([sid, p]) => {
+      const isHostEntry =
+        sid === room.organizerSocketId || Boolean(p?.isOrganizer);
+      if (!isHostEntry) return false;
 
-    const pName = normalize(p?.username || p?.name);
-    return (
-      (socketId && sid === socketId) ||
-      (userToken && p?.token === userToken) ||
-      (dbUsername && pName === dbUsername) ||
-      (dbName && pName === dbName)
-    );
-  });
+      const pName = normalize(p?.username || p?.name);
+      return (
+        (socketId && sid === socketId) ||
+        (userToken && p?.token === userToken) ||
+        (dbUsername && pName === dbUsername) ||
+        (dbName && pName === dbName)
+      );
+    },
+  );
 
   if (matchesToken || matchesSocketId || matchesParticipant) {
     return { allowed: true, isOrganizer: true };
@@ -285,7 +548,11 @@ export const connectToSocket = (server) => {
       screen: false,
     };
 
+    // RESTORED: Actually register the participant in the room!
     room.participants[socket.id] = participantObj;
+    if (isOrganizer) {
+      room.organizerSocketId = socket.id;
+    }
 
     const participantList = Object.values(room.participants);
     const waitingArray = Object.values(room.waitingList);
@@ -335,6 +602,18 @@ export const connectToSocket = (server) => {
     if (reclaimedOrganizer) {
       scheduleRoomSync(io, roomId);
     }
+
+    // Record Vault attendance ONCE using the real fields (userKey + name)
+    recordAttendanceJoin(room, socket.id, {
+      username: participantObj.userKey || participantObj.name,
+      displayName: participantObj.name,
+      isOrganizer: participantObj.isOrganizer,
+    });
+
+    console.log(
+      `[admit] room=${roomId} count=${Object.keys(room.participants).length} users=`,
+      Object.values(room.participants).map((p) => p.name),
+    );
   };
 
   io.on("connection", (socket) => {
@@ -669,25 +948,17 @@ export const connectToSocket = (server) => {
           }
 
           // 3. Inside your existing "End Meeting for All" handler before cleaning up rooms[roomId]:
-          const vaultUpdate = {};
-          if (room.code) {
-            vaultUpdate["vault.codeUsed"] = true;
-            vaultUpdate["vault.codeLanguage"] = room.code.language;
-            vaultUpdate["vault.finalCode"] = room.code.yDoc
-              .getText("monaco")
-              .toString();
-            vaultUpdate["vault.executionHistory"] = room.code.executionHistory;
-            vaultUpdate["vault.interviewModeUsed"] = room.code.interviewMode;
-            vaultUpdate["vault.integrityEvents"] = room.code.integrityEvents;
-            room.code.yDoc.destroy(); // Free CRDT memory cleanly!
+          persistRoomVault(roomId, room, { markCompleted: true });
+          if (room.code?.yDoc) {
+            room.code.yDoc.destroy();
           }
 
-          Meeting.updateMany(
-            { meetingCode: roomId },
-            {
-              $set: { status: "completed", isScheduled: false, ...vaultUpdate },
-            },
-          );
+          // Meeting.updateMany(
+          //   { meetingCode: roomId },
+          //   {
+          //     $set: { status: "completed", isScheduled: false, ...vaultUpdate },
+          //   },
+          // );
 
           delete rooms[roomId];
           return;
@@ -798,6 +1069,7 @@ export const connectToSocket = (server) => {
         room.messages.shift();
       }
       room.messages.push(msgPayload);
+      recordChatMessage(room, senderName, data);
 
       if (scope === "direct" && recipientSocketId) {
         io.to(recipientSocketId).emit(
@@ -856,6 +1128,11 @@ export const connectToSocket = (server) => {
         }
       }
 
+      recordAttendanceLeave(room, socket.id);
+      if (Object.keys(room.participants || {}).length === 0) {
+        persistRoomVault(roomId, room, { markCompleted: false });
+      }
+
       if (
         Object.keys(room.participants).length === 0 &&
         Object.keys(room.waitingList).length === 0
@@ -878,23 +1155,37 @@ export const connectToSocket = (server) => {
 
     // HOST-ONLY: Open or close Code Arena for the whole room
     socket.on("code:toggle-mode", ({ roomId, isOpen }) => {
-      const room = rooms[roomId];
-      if (!room || !room.participants?.[socket.id]) return;
-      if (!isRoomHost(room, socket)) return; // Participants cannot open/close for everyone
+  const room = rooms[roomId];
+  if (!room) {
+    console.warn(`[code:toggle-mode] BLOCKED: room "${roomId}" not found. Active rooms:`, Object.keys(rooms));
+    return;
+  }
+  const participant = room.participants?.[socket.id];
+  if (!participant) {
+    console.warn(`[code:toggle-mode] BLOCKED: socket ${socket.id} not in room.participants`);
+    return;
+  }
+  if (!isRoomHost(room, socket)) {
+    console.warn(`[code:toggle-mode] BLOCKED: socket ${socket.id} is not host. organizerSocketId=${room.organizerSocketId}`);
+    return;
+  }
 
-      socket.join(roomId);
-      const codeState = ensureRoomCodeState(room);
-      codeState.isOpen = Boolean(isOpen);
+  // Keep organizerSocketId synced if host matched via participant.isOrganizer
+  room.organizerSocketId = socket.id;
+  socket.join(roomId);
 
-      io.to(roomId).emit("code:mode-updated", {
-        isOpen: codeState.isOpen,
-        language: codeState.language,
-        allowGuestWrite: codeState.allowGuestWrite,
-        allowGuestRun: codeState.allowGuestRun,
-        interviewMode: codeState.interviewMode,
-        toggledBy: room.participants[socket.id].username,
-      });
-    });
+  const codeState = ensureRoomCodeState(room);
+  codeState.isOpen = Boolean(isOpen);
+
+  io.to(roomId).emit("code:mode-updated", {
+    isOpen: codeState.isOpen,
+    language: codeState.language,
+    allowGuestWrite: codeState.allowGuestWrite,
+    allowGuestRun: codeState.allowGuestRun,
+    interviewMode: codeState.interviewMode,
+    toggledBy: resolveParticipantName(participant, "Host"),
+  });
+});
 
     // Late-joiner check: tells a newly joined user if Code Arena is already open
     socket.on("code:get-mode", ({ roomId }) => {
@@ -993,7 +1284,7 @@ export const connectToSocket = (server) => {
 
         io.to(roomId).emit("code:language-updated", {
           language,
-          changedBy: room.participants[socket.id].username,
+          changedBy: room.participants[socket.id].name || "Participant",
         });
       },
     );
@@ -1007,9 +1298,19 @@ export const connectToSocket = (server) => {
       if (!isRoomHost(room, socket) && !codeState.allowGuestRun) return;
 
       codeState.lastOutput = result;
+
+      const executedCode =
+  typeof result.code === "string" && result.code.trim()
+    ? result.code.slice(0, 65536)
+    : codeState.yDoc.getText("monaco").toString().slice(0, 65536);
+
       codeState.executionHistory.push({
         language: result.language,
-        executedBy: result.executedBy || room.participants[socket.id].username,
+        executedBy:
+          result.executedBy ||
+          room.participants[socket.id].name ||
+          "Participant",
+        code: executedCode,
         stdout: result.stdout || "",
         stderr: result.stderr || "",
         exitCode: result.exitCode ?? 0,
@@ -1053,7 +1354,7 @@ export const connectToSocket = (server) => {
       if (!codeState?.interviewMode) return;
 
       const event = {
-        username: room.participants[socket.id].username,
+        username: room.participants[socket.id].name || "Participant",
         type,
         detail: String(detail).slice(0, 120),
         timestamp: new Date().toISOString(),

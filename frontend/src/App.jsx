@@ -9,6 +9,7 @@ const Home = lazy(() => import("./pages/Home.jsx"));
 const History = lazy(() => import("./pages/History.jsx"));
 const Profile = lazy(() => import("./pages/Profile.jsx"));
 const VideoMeet = lazy(() => import("./pages/VideoMeet.jsx"));
+const MeetingVault = lazy(() => import("./pages/MeetingVault.jsx"));
 
 function RouteFallback() {
   return (
@@ -42,6 +43,7 @@ function App() {
           <Route path="/profile" element={<Profile />} />
           <Route path="/meeting/:meetingCode" element={<VideoMeet />} />
           <Route path="/:meetingCode" element={<VideoMeet />} />
+          <Route path="/vault/:roomId" element={<MeetingVault />} />
         </Routes>
       </Suspense>
     </AuthProvider>

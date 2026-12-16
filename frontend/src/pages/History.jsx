@@ -4,23 +4,56 @@ import HomeIcon from "@mui/icons-material/Home";
 import LogoutIcon from "@mui/icons-material/Logout";
 import PersonIcon from "@mui/icons-material/Person";
 import VideocamIcon from "@mui/icons-material/Videocam";
-import { useContext, useEffect, useState } from "react";
+import axios from "axios";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AuthContext from "../contexts/AuthContext";
+import server from "../environment";
 import withAuth, { clearAuthSession } from "../utils/withAuth";
 import "./Home.css";
 
+const RETENTION_MS = 48 * 60 * 60 * 1000;
+
+function getExpiryMs(entry) {
+  if (entry?.expiresAt) {
+    const t = new Date(entry.expiresAt).getTime();
+    if (!Number.isNaN(t)) return t;
+  }
+  const anchor = entry?.vault?.endedAt || entry?.date;
+  if (!anchor) return null;
+  const base = new Date(anchor).getTime();
+  return Number.isNaN(base) ? null : base + RETENTION_MS;
+}
+
+function formatRemaining(expiryMs, nowMs) {
+  if (!expiryMs) return "48h auto-delete";
+  const diffMs = expiryMs - nowMs;
+  if (diffMs <= 0) return "Expired";
+  const hours = Math.floor(diffMs / (60 * 60 * 1000));
+  const mins = Math.floor((diffMs % (60 * 60 * 1000)) / (60 * 1000));
+  if (hours >= 1) return `${hours}h left`;
+  return `${Math.max(1, mins)}m left`;
+}
+
 function HistoryContent() {
-  const { getHistoryOfUser, addToUserHistory, setUserData } =
-    useContext(AuthContext);
+  const { getHistoryOfUser, setUserData } = useContext(AuthContext);
 
   const [meetings, setMeetings] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copiedId, setCopiedId] = useState(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const navigate = useNavigate();
+
+  // Re-evaluate 48h auto-expiry every 60s while the page stays open
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const fetchHistory = async () => {
@@ -88,26 +121,94 @@ function HistoryContent() {
     }, 1800);
   };
 
-  const handleRejoin = async (code) => {
+  const handleOpenVault = (code) => {
     if (!code || code === "unknown") return;
-    try {
-      await addToUserHistory(code);
-    } catch {
-      // Proceed to room even if history log fails
-    }
-    navigate(`/meeting/${code}`);
+    navigate(`/vault/${encodeURIComponent(code)}`);
   };
 
-  const filteredMeetings = meetings.filter((item) =>
-    getRoomCode(item).toLowerCase().includes(searchQuery.trim().toLowerCase()),
-  );
+  const handleDeleteRecord = async (entry, rowId) => {
+    const code = getRoomCode(entry);
+    const token = localStorage.getItem("token");
+    if (!code || code === "unknown" || !token) return;
+
+    setDeletingId(rowId);
+    setError("");
+    try {
+      const query = entry._id
+        ? `?recordId=${encodeURIComponent(entry._id)}`
+        : "";
+      await axios.delete(
+        `${server}/api/vault/${encodeURIComponent(code)}${query}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+
+      // Remove all rows for this meetingCode from local UI state immediately
+      setMeetings((prev) => prev.filter((m) => getRoomCode(m) !== code));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      console.error("Failed to delete meeting history:", err);
+      setError(
+        err.response?.data?.message || "Failed to delete session record.",
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  // Deduplicate by meetingCode AND drop expired 48h records
+  const activeMeetings = useMemo(() => {
+    const byCode = new Map();
+
+    for (const item of meetings) {
+      const expiryMs = getExpiryMs(item);
+      if (expiryMs && expiryMs <= nowMs) continue;
+
+      const code = getRoomCode(item);
+      const existing = byCode.get(code);
+
+      const itemScore =
+        (item.status === "completed" ? 4 : 0) +
+        (item.vault?.endedAt ? 2 : 0) +
+        (item.organizerToken ? 1 : 0);
+
+      const existingScore = existing
+        ? (existing.status === "completed" ? 4 : 0) +
+          (existing.vault?.endedAt ? 2 : 0) +
+          (existing.organizerToken ? 1 : 0)
+        : -1;
+
+      if (!existing || itemScore > existingScore) {
+        byCode.set(code, item);
+      }
+    }
+
+    return Array.from(byCode.values()).sort(
+      (a, b) => new Date(b.date || 0) - new Date(a.date || 0),
+    );
+  }, [meetings, nowMs]);
+
+  const filteredMeetings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return activeMeetings;
+    return activeMeetings.filter((item) =>
+      getRoomCode(item).toLowerCase().includes(q),
+    );
+  }, [activeMeetings, searchQuery]);
 
   return (
     <div className="home-container">
       <header className="home-nav">
         <div className="navHeader" onClick={() => navigate("/home")}>
           <div className="nav-logo-box">
-            <img src="/favicon.svg" alt="NexusMeet" className="NexusLogo" width="20" height="20" />
+            <img
+              src="/favicon.svg"
+              alt="NexusMeet"
+              className="NexusLogo"
+              width="20"
+              height="20"
+            />
           </div>
           <h2 className="NexusHeading">NexusMeet</h2>
         </div>
@@ -148,15 +249,17 @@ function HistoryContent() {
             <div className="history-title-row">
               <h1 className="history-heading">Session log</h1>
               <span className="history-count-pill">
-                {meetings.length} {meetings.length === 1 ? "record" : "records"}
+                {activeMeetings.length}{" "}
+                {activeMeetings.length === 1 ? "record" : "records"}
               </span>
             </div>
             <p className="history-subtitle">
-              Chronological ledger of rooms you have joined or hosted.
+              Post-Meeting Vaults stay available for 48 hours before automatic
+              database cleanup.
             </p>
           </div>
 
-          {meetings.length > 0 && (
+          {activeMeetings.length > 0 && (
             <div className="history-search-wrap">
               <svg
                 className="history-search-icon"
@@ -191,12 +294,14 @@ function HistoryContent() {
               Loading session records...
             </span>
           </div>
-        ) : meetings.length === 0 ? (
+        ) : activeMeetings.length === 0 ? (
           <div className="history-empty-card">
-            <p className="history-empty-title">No sessions recorded yet</p>
+            <p className="history-empty-title">
+              No active sessions in the last 48 hours
+            </p>
             <p className="history-empty-desc">
-              Rooms you join or start from the dashboard will appear here with
-              their room serial code and timestamp.
+              Rooms you join or host appear here with their Post-Meeting Vault
+              for 48 hours before auto-deletion.
             </p>
             <button
               type="button"
@@ -228,12 +333,22 @@ function HistoryContent() {
                 const code = getRoomCode(entry);
                 const rowId = entry._id || `${code}-${idx}`;
                 const isCopied = copiedId === rowId;
+                const isConfirming = confirmDeleteId === rowId;
+                const isDeleting = deletingId === rowId;
+                const expiryMs = getExpiryMs(entry);
+                const remainingLabel = formatRemaining(expiryMs, nowMs);
 
                 return (
                   <div key={rowId} className="history-row">
                     <div className="history-cell-code">
                       <span className="history-room-dot" />
                       <span className="history-code-text">{code}</span>
+                      <span
+                        className="history-expiry-pill"
+                        title="Auto-deletes after 48 hours"
+                      >
+                        {remainingLabel}
+                      </span>
                     </div>
 
                     <div className="history-cell-meta">
@@ -268,24 +383,70 @@ function HistoryContent() {
 
                       <button
                         type="button"
-                        className="history-rejoin-btn"
-                        onClick={() => handleRejoin(code)}
+                        className="history-vault-btn"
+                        onClick={() => handleOpenVault(code)}
+                        title="Open Post-Meeting Vault"
                       >
-                        <span>Rejoin</span>
                         <svg
-                          width="13"
-                          height="13"
+                          width="14"
+                          height="14"
                           viewBox="0 0 24 24"
                           fill="none"
                           stroke="currentColor"
-                          strokeWidth="2.2"
+                          strokeWidth="2"
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         >
-                          <line x1="7" y1="17" x2="17" y2="7" />
-                          <polyline points="7 7 17 7 17 17" />
+                          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                         </svg>
+                        <span>Vault</span>
                       </button>
+
+                      {isConfirming ? (
+                        <div className="history-delete-confirm">
+                          <button
+                            type="button"
+                            className="history-delete-btn is-confirm"
+                            disabled={isDeleting}
+                            onClick={() => handleDeleteRecord(entry, rowId)}
+                          >
+                            {isDeleting ? "Deleting..." : "Confirm"}
+                          </button>
+                          <button
+                            type="button"
+                            className="history-action-btn"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="history-delete-btn"
+                          onClick={() => setConfirmDeleteId(rowId)}
+                          title="Delete session from history and database"
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <polyline points="3 6 5 6 21 6" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                            <path d="M10 11v6" />
+                            <path d="M14 11v6" />
+                            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                          </svg>
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

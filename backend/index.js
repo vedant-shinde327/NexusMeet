@@ -14,6 +14,7 @@ import cors from "cors";
 import authRoutes from "./src/routes/users.route.js";
 import meetingRoutes from "./src/routes/meeting.route.js";
 import codeRoutes from "./src/routes/code.routes.js";
+import vaultRoutes from "./src/routes/vault.routes.js";
 
 const app = express();
 const server = createServer(app);
@@ -56,6 +57,7 @@ app.get("/", (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/meeting", meetingRoutes);
 app.use("/api/code", codeRoutes);
+app.use("/api/vault", vaultRoutes);
 
 const start = async () => {
   try {
