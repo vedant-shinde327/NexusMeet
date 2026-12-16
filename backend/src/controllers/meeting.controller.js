@@ -196,19 +196,29 @@ export const completeMeeting = async (req, res) => {
 // GET /api/meeting/details/:code
 export const getMeetingDetails = async (req, res) => {
   try {
-    const { code } = req.params;
-    if (!code) {
+    const cleanCode = String(req.params.code || "").trim();
+    if (!cleanCode) {
       return res.status(400).json({ message: "Invalid meeting link." });
     }
 
-    // Check if this meeting code was already ended/completed
-    const completed = await Meeting.findOne({
-      meetingCode: code,
-      status: "completed",
-    })
-      .select("title status scheduledAt organizerName")
+    // Single DB round-trip for both completed check and active details
+    const docs = await Meeting.find({ meetingCode: cleanCode })
+      .select(
+        "meetingCode title organizerName scheduledAt isScheduled waitingRoomEnabled status expiresAt",
+      )
+      .sort({ date: -1 })
+      .limit(10)
       .lean();
 
+    if (!docs.length) {
+      return res.status(404).json({
+        exists: false,
+        status: "invalid",
+        message: "Invalid meeting link. This meeting does not exist.",
+      });
+    }
+
+    const completed = docs.find((d) => d.status === "completed");
     if (completed) {
       return res.status(200).json({
         exists: true,
@@ -218,19 +228,7 @@ export const getMeetingDetails = async (req, res) => {
       });
     }
 
-    const meeting = await Meeting.findOne({ meetingCode: code })
-      .sort({ createdAt: -1 })
-      .select("title status scheduledAt isScheduled organizerName")
-      .lean();
-
-    if (!meeting) {
-      return res.status(404).json({
-        exists: false,
-        status: "invalid",
-        message: "Invalid meeting link. This meeting does not exist.",
-      });
-    }
-
+    const meeting = docs[0];
     return res.status(200).json({
       exists: true,
       status: meeting.status || "active",

@@ -5,6 +5,14 @@ import { fileURLToPath } from "node:url";
 
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    include: [
+      "@monaco-editor/react",
+      "yjs",
+      "y-monaco",
+      "y-protocols/awareness",
+    ],
+  },
   resolve: {
     alias: {
       "monaco-editor/esm/vs/editor/editor.api.js": fileURLToPath(

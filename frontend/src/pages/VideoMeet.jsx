@@ -1924,7 +1924,8 @@ export default function VideoMeetComponent() {
             <Suspense
               fallback={
                 <div
-                  className="ca-shell"
+                  className="ca-shell-loading"
+                  role="status"
                   style={{ padding: 24, color: "#94a3b8" }}
                 >
                   Loading Code Arena...

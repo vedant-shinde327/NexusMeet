@@ -89,38 +89,38 @@ const meetingSchema = new Schema(
     },
 
     vault: {
-      startedAt: {type: Date, default: null},
-      endedAt: {type: Date, default: null},
-      durationSec: {type: Number, default: 0},
-      attendeeUsername: {type: [String], default: []},
-      attendance: {type: [attendanceRecordSchema], default: []},
+      startedAt: { type: Date, default: null },
+      endedAt: { type: Date, default: null },
+      durationSec: { type: Number, default: 0 },
+      attendeeUsernames: { type: [String], default: [] },
+      attendance: { type: [attendanceRecordSchema], default: [] },
 
-      codeUsed: {type: Boolean, default: false},
-      codeLanguage: {type: String, default: "javascript"},
-      finalCode: {type: String, default: ""},
-      executionHistory: {type: [executionRecordSchema], default: []},
-      interviewModeUsed: {type: Boolean, default: false},
-      integrityEvents: {type: [integrityEventSchema], default: []},
-      meetingNotes: {type: String, default: ""},
-      sharedLinks: {type: [{url: String, sharedBy: String, sharedAt: Date}], default: []},
-      chatSnapshot: {
-        type: [{sender: String, message: String, timestamp: Date}],
+      codeUsed: { type: Boolean, default: false },
+      codeLanguage: { type: String, default: "javascript" },
+      finalCode: { type: String, default: "" },
+      executionHistory: { type: [executionRecordSchema], default: [] },
+      interviewModeUsed: { type: Boolean, default: false },
+      integrityEvents: { type: [integrityEventSchema], default: [] },
+
+      meetingNotes: { type: String, default: "" },
+      hostPrivateNotes: { type: String, default: "" },
+      sharedLinks: {
+        type: [{ url: String, sharedBy: String, sharedAt: Date }],
         default: [],
       },
-
-      meetingNotes: {type: String, default: ""},
-      hostPrivateNotes: {type: String, default: ""},
-      sharedLinks: {
-        type: [{url: String, sharedBy: String, sharedAt: Date}],
+      chatSnapshot: {
+        type: [{ sender: String, message: String, timestamp: Date }],
         default: [],
       },
     },
 
     expiresAt: {
       type: Date,
-      default: function() {
-        if(this.isScheduled && this.scheduledAt) {
-          return new Date(new Date(this.scheduledAt).getTime() + 48 * 60 * 60 * 1000);
+      default: function () {
+        if (this.isScheduled && this.scheduledAt) {
+          return new Date(
+            new Date(this.scheduledAt).getTime() + 48 * 60 * 60 * 1000,
+          );
         }
         return new Date(Date.now() + 48 * 60 * 60 * 1000);
       },
@@ -132,13 +132,14 @@ const meetingSchema = new Schema(
       required: true,
     },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 meetingSchema.index({ user_id: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
 meetingSchema.index({ organizerToken: 1, isScheduled: 1, status: 1, scheduledAt: 1 });
 meetingSchema.index({ meetingCode: 1, organizerToken: 1 });
 meetingSchema.index({ user_id: 1, date: -1 });
+meetingSchema.index({ "vault.attendeeUsernames": 1, date: -1 });
 meetingSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const Meeting = mongoose.model("Meeting", meetingSchema);

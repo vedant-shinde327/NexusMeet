@@ -21,18 +21,34 @@ function extractToken(req) {
   );
 }
 
+const authCache = new Map();
+const AUTH_CACHE_TTL_MS = 30_000;
+
 async function authenticateRequest(req) {
   const token = extractToken(req);
-  if (!token)
+  if (!token) {
     return { errorStatus: 401, errorMessage: "Authentication required." };
+  }
 
-  const user = await User.findOne({ token }).lean();
+  const cached = authCache.get(token);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { user: cached.user, token };
+  }
+
+  const user = await User.findOne({ token })
+    .select("_id name username tokenExpiry")
+    .lean();
+
   if (!user || (user.tokenExpiry && new Date(user.tokenExpiry) < new Date())) {
+    authCache.delete(token);
     return {
       errorStatus: 401,
       errorMessage: "Invalid or expired session. Please sign in again.",
     };
   }
+
+  if (authCache.size > 1000) authCache.clear();
+  authCache.set(token, { user, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
   return { user, token };
 }
 
@@ -211,30 +227,51 @@ export const listUserVaults = async (req, res) => {
       return res.status(auth.errorStatus).json({ message: auth.errorMessage });
     }
     const { user } = auth;
+
     const normUsername = String(user.username || "")
       .trim()
       .toLowerCase();
+    const normName = String(user.name || "")
+      .trim()
+      .toLowerCase();
+    const identityMatches = [
+      ...new Set([normUsername, normName].filter(Boolean)),
+    ];
 
-    // Exclude heavy arrays/code strings so /history loads fast
-    const docs = await Meeting.find({
-      $or: [
-        { user_id: user.username },
-        { "vault.attendeeUsernames": normUsername },
-      ],
-    })
-      .select(
-        "meetingCode title status date vault.codeUsed vault.codeLanguage vault.durationSec vault.endedAt vault.interviewModeUsed vault.attendance vault.sharedLinks vault.executionHistory",
-      )
-      .sort({ date: -1 })
-      .limit(50)
-      .lean();
+    const docs = await Meeting.aggregate([
+      {
+        $match: {
+          $or: [
+            { user_id: user.username },
+            { "vault.attendeeUsernames": { $in: identityMatches } },
+          ],
+        },
+      },
+      { $sort: { date: -1 } },
+      { $limit: 50 },
+      {
+        $project: {
+          meetingCode: 1,
+          title: 1,
+          status: 1,
+          date: 1,
+          codeUsed: { $ifNull: ["$vault.codeUsed", false] },
+          codeLanguage: { $ifNull: ["$vault.codeLanguage", null] },
+          durationSec: { $ifNull: ["$vault.durationSec", 0] },
+          endedAt: "$vault.endedAt",
+          interviewModeUsed: { $ifNull: ["$vault.interviewModeUsed", false] },
+          attendeesCount: { $size: { $ifNull: ["$vault.attendance", []] } },
+          linksCount: { $size: { $ifNull: ["$vault.sharedLinks", []] } },
+          runsCount: { $size: { $ifNull: ["$vault.executionHistory", []] } },
+        },
+      },
+    ]);
 
-    // Deduplicate by meetingCode (keep newest / richest entry)
     const map = new Map();
     for (const d of docs) {
       const existing = map.get(d.meetingCode);
       const hasVault = Boolean(
-        d.vault?.endedAt || d.vault?.codeUsed || d.status === "completed",
+        d.endedAt || d.codeUsed || d.status === "completed",
       );
       if (!existing || (hasVault && !existing.hasVault)) {
         map.set(d.meetingCode, {
@@ -244,13 +281,13 @@ export const listUserVaults = async (req, res) => {
           date: d.date,
           hasVault,
           summary: {
-            codeUsed: Boolean(d.vault?.codeUsed),
-            codeLanguage: d.vault?.codeLanguage || null,
-            durationSec: d.vault?.durationSec || 0,
-            attendeesCount: d.vault?.attendance?.length || 0,
-            linksCount: d.vault?.sharedLinks?.length || 0,
-            runsCount: d.vault?.executionHistory?.length || 0,
-            interviewModeUsed: Boolean(d.vault?.interviewModeUsed),
+            codeUsed: Boolean(d.codeUsed),
+            codeLanguage: d.codeLanguage || null,
+            durationSec: d.durationSec || 0,
+            attendeesCount: d.attendeesCount || 0,
+            linksCount: d.linksCount || 0,
+            runsCount: d.runsCount || 0,
+            interviewModeUsed: Boolean(d.interviewModeUsed),
           },
         });
       }
@@ -281,7 +318,6 @@ export const deleteMeetingHistory = async (req, res) => {
     const normUsername = String(user.username || "").trim().toLowerCase();
     const normName = String(user.name || "").trim().toLowerCase();
 
-    // Delete only records owned by this user (prevents a guest from wiping the Host's copy)
     const ownershipFilter = {
       meetingCode: roomId,
       $or: [
@@ -295,12 +331,11 @@ export const deleteMeetingHistory = async (req, res) => {
 
     const deleted = await Meeting.deleteMany(ownershipFilter);
 
-    // Also pull this user from attendeeUsernames on any remaining participant docs for this room
-    const pullNames = [normUsername, normName].filter(Boolean);
+    const pullNames = [...new Set([normUsername, normName].filter(Boolean))];
     if (pullNames.length > 0) {
       await Meeting.updateMany(
         { meetingCode: roomId },
-        { $pull: { "vault.attendeeUsernames": { $in: pullNames } } }
+        { $pull: { "vault.attendeeUsernames": { $in: pullNames } } },
       );
     }
 

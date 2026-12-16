@@ -15,9 +15,16 @@ import authRoutes from "./src/routes/users.route.js";
 import meetingRoutes from "./src/routes/meeting.route.js";
 import codeRoutes from "./src/routes/code.routes.js";
 import vaultRoutes from "./src/routes/vault.routes.js";
+import helmet from "helmet";
 
 const app = express();
 const server = createServer(app);
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  }),
+);
 
 connectToSocket(server);
 
