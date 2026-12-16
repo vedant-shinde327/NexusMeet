@@ -1434,7 +1434,113 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ── Active Code Button & Desktop/Mobile Dock Visibility ── */
+.vm-dock-btn.active-green {
+  background: rgba(6, 182, 212, 0.16);
+  border-color: rgba(6, 182, 212, 0.45);
+  color: #22d3ee;
+}
+
+.vm-dock-mobile-only {
+  display: none;
+}
+
+/* ── Simplified Pre-Join Lobby Additions ── */
+.vm-lobby-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(11, 15, 25, 0.88);
+  color: #f3f4f6;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.vm-lobby-pill-btn:hover {
+  background: rgba(24, 30, 44, 0.96);
+}
+
+.vm-lobby-pill-btn.off {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.vm-lobby-device-toggle-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.vm-lobby-link-btn {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: #22d3ee;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.vm-lobby-link-btn:hover {
+  text-decoration: underline;
+}
+
+.vm-lobby-link-btn.inline {
+  display: inline;
+  font-size: inherit;
+}
+
+.vm-lobby-guest-note {
+  margin: 14px 0 0 !important;
+  font-size: 0.78rem !important;
+  color: #94a3b8 !important;
+  text-align: center;
+}
+
+.vm-ended-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.vm-schedule-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #0b0c0e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.8125rem;
+  color: #cbd5e1;
+}
+
+.vm-countdown-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* ── Solo Host Invite Pill ── */
 .vm-stage-wrapper {
+  position: relative;
   flex: 1;
   display: flex;
   width: 100%;
@@ -1444,11 +1550,189 @@
   overflow: hidden;
 }
 
-/* Append to frontend/src/pages/VideoMeet.css */
+.vm-solo-invite-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  color: #cbd5e1;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+}
+
+.vm-solo-copy-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: none;
+  background: #06b6d4;
+  color: #042f2e;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-solo-copy-btn:hover {
+  background: #22d3ee;
+}
+
+/* ── Host End-or-Leave Modal ── */
+.vm-end-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 4200;
+  background: rgba(2, 6, 23, 0.76);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.vm-end-modal {
+  width: min(360px, 100%);
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  padding: 22px;
+  color: #f8fafc;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65);
+}
+
+.vm-end-modal h3 {
+  margin: 0 0 8px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.vm-end-modal p {
+  margin: 0 0 18px;
+  font-size: 0.85rem;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
+.vm-end-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vm-end-btn-all {
+  height: 42px;
+  border-radius: 9px;
+  border: none;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-end-btn-all:hover {
+  background: #ef4444;
+}
+
+.vm-end-btn-leave {
+  height: 40px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #1e293b;
+  color: #f8fafc;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vm-end-btn-cancel {
+  height: 36px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* ── Mobile "More" Bottom Sheet ── */
+.vm-more-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3050;
+  background: rgba(2, 6, 23, 0.55);
+}
+
+.vm-more-sheet {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(74px + env(safe-area-inset-bottom));
+  z-index: 3100;
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 16px;
+  padding: 14px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72);
+}
+
+.vm-more-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.vm-more-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.vm-more-tile {
+  min-height: 68px;
+  padding: 10px 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: #1a2234;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.vm-more-tile.is-active {
+  background: rgba(6, 182, 212, 0.16);
+  border-color: rgba(6, 182, 212, 0.48);
+  color: #22d3ee;
+}
+
+.vm-more-tile.locked {
+  opacity: 0.5;
+}
+
+/* ── Stage With Code Arena Open ── */
 .vm-stage-with-code {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 68%) minmax(260px, 32%);
+  grid-template-columns: minmax(0, 70%) minmax(250px, 30%);
   gap: 12px;
   min-height: 0;
   height: 100%;
@@ -1457,23 +1741,44 @@
 
 .vm-stage-with-code .vm-video-grid {
   grid-template-columns: 1fr !important;
-  grid-auto-rows: minmax(150px, 1fr);
+  grid-auto-rows: minmax(145px, 1fr);
+  align-content: start;
   overflow-y: auto;
 }
 
+/* ── Unified Mobile Layout (<= 820px, Zero Overflow, 5-Button Dock) ── */
 @media (max-width: 820px) {
-  .vm-stage-with-code {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) 150px;
+  .vm-lobby-wrapper {
+    padding: 16px;
+    align-items: flex-start;
   }
-  .vm-stage-with-code .vm-video-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-}
 
-/* ── Mobile Responsive Rules (390×844 Zero Overflow, >=44px Touch Targets) ── */
-@media (max-width: 768px) {
-  /* Pinned View on Mobile: ONLY the pinned screen fills 100% of the stage */
+  .vm-lobby-container {
+    grid-template-columns: 1fr;
+    gap: 16px;
+    margin: auto 0;
+  }
+
+  .vm-lobby-card {
+    padding: 20px;
+  }
+
+  .vm-room-header {
+    min-height: 46px;
+    padding: 6px 12px;
+    gap: 8px;
+  }
+
+  .vm-room-title {
+    font-size: 0.875rem;
+  }
+
+  .vm-main-stage {
+    padding: 8px;
+    gap: 8px;
+  }
+
+  /* Pinned View on Mobile: pinned feed fills 100% of stage */
   .vm-spotlight-stage {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr);
@@ -1492,98 +1797,156 @@
     display: none;
   }
 
-  /* Mobile Gallery Grid */
-  .vm-video-grid {
+  /* Mobile Gallery Grid (normal video call) */
+  .vm-stage-wrapper > .vm-video-grid {
     gap: 8px;
-    overflow-y: auto;
   }
 
-  /* 1 Participant: Full stage */
-  .vm-video-grid.count-1 {
+  /* 1 Participant: full stage */
+  .vm-stage-wrapper > .vm-video-grid.count-1 {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr);
   }
 
-  /* 2 Participants: Stacked top & bottom (fits full screen without vertical strips) */
-  .vm-video-grid.count-2 {
-    grid-template-columns: 1fr;
+  /* 2 Participants: FaceTime / Meet style — remote fills stage, self floats bottom-right PiP */
+  .vm-stage-wrapper > .vm-video-grid.count-2 {
+    display: block;
+    position: relative;
+  }
+
+  .vm-stage-wrapper > .vm-video-grid.count-2 > .vm-video-tile:not(:first-child) {
+    width: 100%;
+    height: 100%;
+  }
+
+  .vm-stage-wrapper > .vm-video-grid.count-2 > .vm-video-tile:first-child {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    width: 104px;
+    height: 142px;
+    z-index: 15;
+    border-radius: 12px;
+    border: 2px solid rgba(255, 255, 255, 0.24);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+  }
+
+  .vm-stage-wrapper > .vm-video-grid.count-2 > .vm-video-tile:first-child .vm-tile-top-bar {
+    top: 6px;
+    right: 6px;
+  }
+
+  .vm-stage-wrapper > .vm-video-grid.count-2 > .vm-video-tile:first-child .vm-tile-label {
+    left: 6px;
+    bottom: 6px;
+    padding: 3px 6px;
+  }
+
+  .vm-stage-wrapper > .vm-video-grid.count-2 > .vm-video-tile:first-child .vm-participant-name {
+    font-size: 0.7rem;
+  }
+
+  /* 3–4 Participants: exact 2×2 fill without vertical overflow */
+  .vm-stage-wrapper > .vm-video-grid.count-3,
+  .vm-stage-wrapper > .vm-video-grid.count-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
   }
 
-  /* 3–4 Participants: 2×2 square boxes */
-  .vm-video-grid.count-3,
-  .vm-video-grid.count-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto;
-    align-content: center;
-  }
-
-  .vm-video-grid.count-3 .vm-video-tile,
-  .vm-video-grid.count-4 .vm-video-tile {
-    height: auto;
-    aspect-ratio: 1 / 1;
-  }
-
-  /* 5+ Participants: Scrollable 2-column square boxes */
-  .vm-video-grid.count-5,
-  .vm-video-grid.count-6,
-  .vm-video-grid.count-7,
-  .vm-video-grid.count-8,
-  .vm-video-grid.count-9,
-  .vm-video-grid.count-many {
+  /* 5+ Participants: scrollable 2-column grid */
+  .vm-stage-wrapper > .vm-video-grid.count-5,
+  .vm-stage-wrapper > .vm-video-grid.count-6,
+  .vm-stage-wrapper > .vm-video-grid.count-7,
+  .vm-stage-wrapper > .vm-video-grid.count-8,
+  .vm-stage-wrapper > .vm-video-grid.count-9,
+  .vm-stage-wrapper > .vm-video-grid.count-many {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: none;
-    grid-auto-rows: auto;
+    grid-auto-rows: 175px;
     align-content: start;
+    overflow-y: auto;
   }
 
-  .vm-video-grid.count-5 .vm-video-tile,
-  .vm-video-grid.count-6 .vm-video-tile,
-  .vm-video-grid.count-7 .vm-video-tile,
-  .vm-video-grid.count-8 .vm-video-tile,
-  .vm-video-grid.count-9 .vm-video-tile,
-  .vm-video-grid.count-many .vm-video-tile {
-    height: auto;
-    aspect-ratio: 1 / 1;
-  }
-}
-
-@media (max-width: 820px) {
-  .vm-lobby-container {
+  /* Code Arena Open on Mobile: Editor/Output gets ~75% height; Video sits in a 104px horizontal strip */
+  .vm-stage-with-code {
     grid-template-columns: 1fr;
-    gap: 20px;
-  }
-
-  .vm-room-header {
-    padding: 8px 12px;
+    grid-template-rows: minmax(0, 1fr) 104px;
     gap: 8px;
   }
 
-  .vm-main-stage {
-    padding: 8px;
+  .vm-stage-with-code .vm-video-grid {
+    display: flex !important;
+    flex-direction: row;
     gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    align-items: stretch;
+    justify-content: flex-start;
   }
 
+  .vm-stage-with-code .vm-video-grid .vm-video-tile {
+    flex: 0 0 144px;
+    width: 144px;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .vm-stage-with-code .vm-video-grid .vm-tile-top-bar {
+    top: 4px;
+    right: 4px;
+  }
+
+  .vm-stage-with-code .vm-video-grid .vm-tile-label {
+    left: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+  }
+
+  .vm-stage-with-code .vm-video-grid .vm-participant-name {
+    font-size: 0.7rem;
+  }
+
+  /* Mobile Side Drawer sits cleanly between header and 1-row dock */
   .vm-side-drawer {
     position: fixed;
-    inset: 56px 0 116px 0;
+    top: 48px;
+    left: 0;
+    right: 0;
+    bottom: calc(66px + env(safe-area-inset-bottom));
     width: 100%;
     border-radius: 0;
     z-index: 2500;
   }
 
+  /* Clean 1-Row 5-Button Mobile Dock */
+  .vm-dock-desktop-only {
+    display: none !important;
+  }
+
+  .vm-dock-mobile-only {
+    display: flex;
+  }
+
   .vm-control-dock {
-    padding: 8px;
-    flex-wrap: wrap;
-    justify-content: center;
+    min-height: 64px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    flex-wrap: nowrap;
+    justify-content: space-between;
     gap: 6px;
   }
 
   .vm-dock-btn {
-    min-width: 76px;
-    height: 46px;
-    padding: 4px 8px;
-    font-size: 0.65rem;
-    flex: 0 1 calc(25% - 6px);
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 76px;
+    height: 48px;
+    padding: 4px 4px;
+    font-size: 0.68rem;
+  }
+
+  .vm-solo-invite-pill {
+    bottom: 10px;
+    font-size: 0.75rem;
+    padding: 6px 8px 6px 12px;
   }
 }

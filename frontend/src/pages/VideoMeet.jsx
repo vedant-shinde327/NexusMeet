@@ -22,7 +22,6 @@ import io from "socket.io-client";
 import ChatDrawer from "../components/video/ChatDrawer";
 import ControlDock from "../components/video/ControlDock";
 import HostControlsDrawer from "../components/video/HostControlsDrawer";
-import InAppModal from "../components/video/InAppModal";
 import PeopleDrawer from "../components/video/PeopleDrawer";
 import VideoStage from "../components/video/VideoStage";
 import { PinSvgIcon } from "../components/video/VideoTileHelpers";
@@ -152,6 +151,8 @@ export default function VideoMeetComponent() {
   const [modalNotice, setModalNotice] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [showEndModal, setShowEndModal] = useState(false);
+  const [showLobbyDevices, setShowLobbyDevices] = useState(false);
 
   const [meetingTitle, setMeetingTitle] = useState("NexusMeet Session");
   const [scheduledInfo, setScheduledInfo] = useState(null);
@@ -214,15 +215,6 @@ export default function VideoMeetComponent() {
       setToastMessage((prev) => (prev === msg ? "" : prev));
     }, 4000);
   }, []);
-
-  // Enforce Login When Clicking a Shared Meeting Link Directly
-  useEffect(() => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      sessionStorage.setItem("postLoginRedirect", window.location.pathname);
-      navigate("/auth");
-    }
-  }, [navigate]);
 
   // Fetch Meeting Metadata on Mount
   useEffect(() => {
@@ -321,10 +313,10 @@ export default function VideoMeetComponent() {
 
       const videoConstraint = overrideCamId
         ? {
-          deviceId: { exact: overrideCamId },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        }
+            deviceId: { exact: overrideCamId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          }
         : { width: { ideal: 1280 }, height: { ideal: 720 } };
       const audioConstraint = overrideMicId
         ? { deviceId: { exact: overrideMicId } }
@@ -474,7 +466,7 @@ export default function VideoMeetComponent() {
     const audioEl = track.attach();
     if (sid) audioEl.setAttribute("data-lk-track-sid", sid);
     container.appendChild(audioEl);
-    audioEl.play().catch(() => { });
+    audioEl.play().catch(() => {});
   }, []);
 
   // Connect to LiveKit SFU with AdaptiveStream, Dynacast, VP8 Simulcast & Balanced Degradation
@@ -621,7 +613,7 @@ export default function VideoMeetComponent() {
         if (selDevices.audiooutput) {
           room
             .switchActiveDevice("audiooutput", selDevices.audiooutput)
-            .catch(() => { });
+            .catch(() => {});
         }
 
         // Sync any already-present remote participants in the SFU room
@@ -795,7 +787,6 @@ export default function VideoMeetComponent() {
   // 4. Toggle handler wrapped in useCallback:
   const handleToggleCodeMode = useCallback(() => {
     if (isOrganizer) {
-      // Host toggles Code Arena for the entire room
       socketRef.current?.emit("code:toggle-mode", {
         roomId: getRoomCode(),
         isOpen: !isCodeMode,
@@ -803,8 +794,6 @@ export default function VideoMeetComponent() {
       return;
     }
 
-    console.log("[Code click]", { isOrganizer, isCodeMode, roomId: getRoomCode(), connected: socketRef.current?.connected });
-    
     // Participant: can only hide/show locally while Host's Code Arena is active
     if (isCodeMode) {
       setIsCodeMinimized((prev) => !prev);
@@ -812,21 +801,6 @@ export default function VideoMeetComponent() {
       showToast("Only the Organizer can open Code Arena for the room.");
     }
   }, [isOrganizer, isCodeMode]);
-
-  // const handleCloseCodeArena = useCallback(() => {
-  //   if (isOrganizer) {
-  //     socketRef.current?.emit("code:toggle-mode", {
-  //       roomId: getRoomCode(),
-  //       isOpen: false,
-  //     });
-  //   } else {
-  //     // Participant only hides the panel on their own screen
-  //     setIsCodeMinimized(true);
-  //     showToast(
-  //       "Code Arena hidden on your screen. Click Code in the dock to reopen.",
-  //     );
-  //   }
-  // }, [isOrganizer]);
 
   const showCodeArena = isCodeMode && !isCodeMinimized;
 
@@ -837,7 +811,6 @@ export default function VideoMeetComponent() {
     });
   }, []);
 
-
   const handleSwitchDevice = useCallback(
     async (kind, deviceId) => {
       setSelectedDevices((prev) => ({ ...prev, [kind]: deviceId }));
@@ -845,11 +818,12 @@ export default function VideoMeetComponent() {
         try {
           await lkRoomRef.current.switchActiveDevice(kind, deviceId);
           showToast(
-            `${kind === "audioinput"
-              ? "Microphone"
-              : kind === "videoinput"
-                ? "Camera"
-                : "Speaker"
+            `${
+              kind === "audioinput"
+                ? "Microphone"
+                : kind === "videoinput"
+                  ? "Camera"
+                  : "Speaker"
             } updated.`,
           );
         } catch (err) {
@@ -874,7 +848,7 @@ export default function VideoMeetComponent() {
   const disconnectMediaAndSocket = useCallback(async () => {
     stopLobbyPreviewStream();
     if (lkRoomRef.current) {
-      await lkRoomRef.current.disconnect().catch(() => { });
+      await lkRoomRef.current.disconnect().catch(() => {});
       lkRoomRef.current = null;
     }
     if (socketRef.current) {
@@ -883,23 +857,40 @@ export default function VideoMeetComponent() {
     }
   }, [stopLobbyPreviewStream]);
 
-  const handleEndCall = useCallback(async () => {
-    const code = getRoomCode();
+  const handleLeaveOnly = useCallback(async () => {
     const token = localStorage.getItem("token");
-
     try {
       await disconnectMediaAndSocket();
-      if (isOrganizerRef.current && token) {
-        localStorage.removeItem("nexus_scheduled_meetings");
-        localStorage.removeItem(`nexus_scheduled_${token}`);
-        await axios.post(`${server}/api/meeting/complete/${code}`, { token });
-      }
     } catch (e) {
       console.error(e);
     }
-
     navigate(token ? "/home" : "/");
-  }, [disconnectMediaAndSocket, getRoomCode, navigate]);
+  }, [disconnectMediaAndSocket, navigate]);
+
+  const handleEndMeetingForAll = useCallback(() => {
+    const token = localStorage.getItem("token");
+    if (token) {
+      localStorage.removeItem("nexus_scheduled_meetings");
+      localStorage.removeItem(`nexus_scheduled_${token}`);
+    }
+
+    if (socketRef.current?.connected && isOrganizerRef.current) {
+      socketRef.current.emit("host-moderate-participant", {
+        targetSocketId: null,
+        action: "end-meeting-for-all",
+      });
+    } else {
+      handleLeaveOnly();
+    }
+  }, [handleLeaveOnly]);
+
+  const handleControlDockEndClick = useCallback(() => {
+    if (isOrganizerRef.current) {
+      setShowEndModal(true);
+    } else {
+      handleLeaveOnly();
+    }
+  }, [handleLeaveOnly]);
 
   // Connect to Socket.IO Control Plane
   const connectToSocketServer = useCallback(() => {
@@ -944,7 +935,7 @@ export default function VideoMeetComponent() {
         path: window.location.href,
         name: usernameRef.current.trim() || "Participant",
         userKey,
-        token: localStorage.getItem("token"),
+        token: localStorage.getItem("token") || null,
         isNewMeeting: Boolean(location.state?.isNewMeeting),
         audio: audioRef.current,
         video: videoRef.current,
@@ -1092,12 +1083,21 @@ export default function VideoMeetComponent() {
       },
     );
 
-    socketRef.current.on("code:settings-updated", ({ allowGuestWrite, allowGuestRun }) => {
-      setCodePermissions((prev) => ({
-        allowGuestWrite: typeof allowGuestWrite === "boolean" ? allowGuestWrite : prev.allowGuestWrite,
-        allowGuestRun: typeof allowGuestRun === "boolean" ? allowGuestRun : prev.allowGuestRun,
-      }));
-    });
+    socketRef.current.on(
+      "code:settings-updated",
+      ({ allowGuestWrite, allowGuestRun }) => {
+        setCodePermissions((prev) => ({
+          allowGuestWrite:
+            typeof allowGuestWrite === "boolean"
+              ? allowGuestWrite
+              : prev.allowGuestWrite,
+          allowGuestRun:
+            typeof allowGuestRun === "boolean"
+              ? allowGuestRun
+              : prev.allowGuestRun,
+        }));
+      },
+    );
 
     socketRef.current.on("waiting-room-updated", (updatedWaiting) => {
       if (Array.isArray(updatedWaiting)) {
@@ -1120,8 +1120,6 @@ export default function VideoMeetComponent() {
         setWaitingList(state.waitingList);
       }
     });
-
-
 
     socketRef.current.on(
       "waiting-room-notification",
@@ -1157,9 +1155,13 @@ export default function VideoMeetComponent() {
       "meeting-ended-by-host",
       async ({ message: endMsg }) => {
         await disconnectMediaAndSocket();
+        setShowEndModal(false);
         setModalNotice({
           title: "Meeting Ended",
-          message: endMsg || "The Organizer has ended the meeting.",
+          message:
+            endMsg ||
+            "This meeting has ended. Code, chat, and attendance have been saved for 48 hours.",
+          showVault: Boolean(localStorage.getItem("token")),
         });
       },
     );
@@ -1241,13 +1243,9 @@ export default function VideoMeetComponent() {
     return () => clearInterval(interval);
   }, [scheduledInfo, connectToSocketServer]);
 
-  // Keyboard shortcuts (M = mute, V = video, S = screen share, Esc = close drawer / unpin)
   useEffect(() => {
-    // Keep your existing guard if shortcuts shouldn't run in the Pre-Join Lobby
-    // e.g.: if (askForUsername) return;
-
     const handleKeyDown = (e) => {
-      if (e.repeat) return; // Prevents rapid flickering if key is held down
+      if (e.repeat) return;
 
       const target = e.target;
       const isInEditorOrInput =
@@ -1258,28 +1256,29 @@ export default function VideoMeetComponent() {
           target.isContentEditable ||
           Boolean(target.closest(".monaco-editor")));
 
-      // Let Esc close autocomplete/find popups inside Monaco instead of closing drawers
       if (e.key === "Escape") {
         if (isInEditorOrInput) return;
-        // Keep your existing Esc logic here (e.g., close drawer / unpin)
+        setShowEndModal(false);
+        setShowDeviceMenu(false);
+        setActiveSidePanel(null);
+        setPinnedTileId(null);
         return;
       }
 
-      // Require Alt + Key ONLY (plain letters and Ctrl+C/V/S pass straight through)
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
 
       switch (e.code) {
         case "KeyM":
           e.preventDefault();
-          handleToggleAudio(); // Match your exact mic toggle function name
+          handleToggleAudio();
           break;
         case "KeyV":
           e.preventDefault();
-          handleToggleVideo(); // Match your exact camera toggle function name
+          handleToggleVideo();
           break;
         case "KeyS":
           e.preventDefault();
-          handleToggleScreen(); // Match your exact screen share function name
+          handleToggleScreen();
           break;
         case "KeyC":
           e.preventDefault();
@@ -1292,9 +1291,13 @@ export default function VideoMeetComponent() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleToggleAudio, handleToggleVideo, handleToggleScreen, handleToggleCodeMode]);
+  }, [
+    handleToggleAudio,
+    handleToggleVideo,
+    handleToggleScreen,
+    handleToggleCodeMode,
+  ]);
 
-  // Memoized Callbacks for Tiles & Drawers
   const handleTogglePin = useCallback((tileId) => {
     setPinnedTileId((prev) => {
       const next = prev === tileId ? null : tileId;
@@ -1450,7 +1453,7 @@ export default function VideoMeetComponent() {
   const activePinnedId = useMemo(
     () =>
       pinnedTileId === "local" ||
-        remoteParticipantList.some((p) => p.socketId === pinnedTileId)
+      remoteParticipantList.some((p) => p.socketId === pinnedTileId)
         ? pinnedTileId
         : null,
     [pinnedTileId, remoteParticipantList],
@@ -1466,52 +1469,66 @@ export default function VideoMeetComponent() {
 
   // ── 0. MODAL OVERLAY FOR ENDED / KICKED MEETINGS ──
   if (modalNotice) {
+    const isLoggedIn = Boolean(localStorage.getItem("token"));
     return (
       <div className="vm-lobby-wrapper">
-        <InAppModal
-          title={modalNotice.title}
-          message={modalNotice.message}
-          confirmLabel="Return to Dashboard"
-          onConfirm={() => {
-            const token = localStorage.getItem("token");
-            navigate(token ? "/home" : "/");
-          }}
-        />
+        <div className="vm-waiting-card">
+          <div className="vm-lobby-badge">Session Ended</div>
+          <h2>{modalNotice.title}</h2>
+          <p>{modalNotice.message}</p>
+          <div className="vm-ended-actions">
+            {modalNotice.showVault && (
+              <button
+                type="button"
+                className="vm-lobby-join-btn"
+                onClick={() => navigate(`/vault/${getRoomCode()}`)}
+              >
+                Open Meeting Summary (Vault) →
+              </button>
+            )}
+            <button
+              type="button"
+              className="vm-btn-leave-lobby"
+              onClick={() => navigate(isLoggedIn ? "/home" : "/")}
+            >
+              {isLoggedIn ? "Back to Dashboard" : "Back to Home"}
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
   // ── -1. COMPLETED OR INVALID MEETING LINK VIEW ──
   if (meetingClosedInfo) {
+    const isLoggedIn = Boolean(localStorage.getItem("token"));
+    const isCompleted = meetingClosedInfo.reason === "completed";
     return (
       <div className="vm-lobby-wrapper">
         <div className="vm-waiting-card">
           <div className="vm-lobby-badge">
-            {meetingClosedInfo.reason === "completed"
-              ? "Meeting Completed"
-              : "Invalid Link"}
+            {isCompleted ? "Meeting Ended" : "Invalid Link"}
           </div>
           <h2>{meetingClosedInfo.title || "Meeting Unavailable"}</h2>
           <p>{meetingClosedInfo.message}</p>
-          <button
-            type="button"
-            className="vm-lobby-join-btn"
-            style={{ marginTop: "8px" }}
-            onClick={() =>
-              navigate(localStorage.getItem("token") ? "/home" : "/")
-            }
-          >
-            Back to Dashboard
-          </button>
-
-          <button
-            type="button"
-            className="vm-btn-primary"
-            onClick={() => navigate(`/vault/${getRoomCode()}`)}
-          >
-            Open Post-Meeting Vault →
-          </button>
-
+          <div className="vm-ended-actions">
+            {isCompleted && isLoggedIn && (
+              <button
+                type="button"
+                className="vm-lobby-join-btn"
+                onClick={() => navigate(`/vault/${getRoomCode()}`)}
+              >
+                Open Meeting Summary (Vault) →
+              </button>
+            )}
+            <button
+              type="button"
+              className="vm-btn-leave-lobby"
+              onClick={() => navigate(isLoggedIn ? "/home" : "/")}
+            >
+              {isLoggedIn ? "Back to Dashboard" : "Back to Home"}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1559,7 +1576,7 @@ export default function VideoMeetComponent() {
             <button
               type="button"
               className="vm-btn-leave-lobby"
-              onClick={handleEndCall}
+              onClick={handleLeaveOnly}
             >
               Back to dashboard
             </button>
@@ -1584,7 +1601,7 @@ export default function VideoMeetComponent() {
           <button
             type="button"
             className="vm-btn-leave-lobby"
-            onClick={handleEndCall}
+            onClick={handleLeaveOnly}
           >
             Cancel & Leave
           </button>
@@ -1594,7 +1611,12 @@ export default function VideoMeetComponent() {
   }
 
   // ── 3. PRE-JOIN LOBBY VIEW ──
+  // ── 3. PRE-JOIN LOBBY VIEW ──
   if (askForUsername) {
+    const isLoggedIn = Boolean(localStorage.getItem("token"));
+    const hasDeviceOptions =
+      devices.audioinput.length > 1 || devices.videoinput.length > 1;
+
     return (
       <div className="vm-lobby-wrapper">
         <div className="vm-lobby-container">
@@ -1604,8 +1626,7 @@ export default function VideoMeetComponent() {
               autoPlay
               muted
               playsInline
-              className={`vm-lobby-video mirror-video ${!video ? "video-hidden" : ""
-                }`}
+              className={`vm-lobby-video mirror-video ${!video ? "video-hidden" : ""}`}
             />
             {!video && (
               <div className="vm-lobby-avatar">
@@ -1618,19 +1639,29 @@ export default function VideoMeetComponent() {
             <div className="vm-lobby-media-toggles">
               <button
                 type="button"
-                className={`vm-ctrl-btn ${!audio ? "off" : ""}`}
+                className={`vm-lobby-pill-btn ${!audio ? "off" : ""}`}
                 onClick={() => handleToggleAudio()}
                 title={audio ? "Mute Microphone" : "Unmute Microphone"}
               >
-                {audio ? <MicIcon /> : <MicOffIcon />}
+                {audio ? (
+                  <MicIcon fontSize="small" />
+                ) : (
+                  <MicOffIcon fontSize="small" />
+                )}
+                <span>{audio ? "Mic on" : "Mic off"}</span>
               </button>
               <button
                 type="button"
-                className={`vm-ctrl-btn ${!video ? "off" : ""}`}
+                className={`vm-lobby-pill-btn ${!video ? "off" : ""}`}
                 onClick={() => handleToggleVideo()}
                 title={video ? "Turn Off Camera" : "Turn On Camera"}
               >
-                {video ? <VideocamIcon /> : <VideocamOffIcon />}
+                {video ? (
+                  <VideocamIcon fontSize="small" />
+                ) : (
+                  <VideocamOffIcon fontSize="small" />
+                )}
+                <span>{video ? "Cam on" : "Cam off"}</span>
               </button>
             </div>
           </div>
@@ -1638,13 +1669,16 @@ export default function VideoMeetComponent() {
           <form className="vm-lobby-card" onSubmit={handleConnect}>
             <div className="vm-lobby-badge">
               {location.state?.isNewMeeting
-                ? "● Joining as Meeting Organizer"
-                : `● Room: ${getRoomCode()}`}
+                ? "New NexusMeet Call"
+                : `Meeting · ${getRoomCode()}`}
             </div>
-            <h1>Ready to join?</h1>
+            <h1>
+              {meetingTitle !== "NexusMeet Session"
+                ? meetingTitle
+                : "Ready to join?"}
+            </h1>
             <p>
-              Enter your display name so other participants and the Organizer
-              can identify you in the meeting.
+              Check your mic and camera, enter your name, and jump right in.
             </p>
 
             {deniedMessage && (
@@ -1659,61 +1693,75 @@ export default function VideoMeetComponent() {
                   className="vm-lobby-retry-btn"
                   onClick={() => initLobbyPreview()}
                 >
-                  Retry Camera & Mic
+                  Retry
                 </button>
               </div>
             )}
 
             <label className="vm-lobby-label" htmlFor="display-name-input">
-              Your Display Name
+              Your name
             </label>
             <input
               id="display-name-input"
               type="text"
               className="vm-lobby-input"
-              placeholder="e.g. Vedant Shinde"
+              placeholder="Enter your name"
               value={username}
               onChange={(e) => setCustomUsername(e.target.value)}
+              autoFocus
               required
             />
 
-            {(devices.audioinput.length > 0 ||
-              devices.videoinput.length > 0) && (
-                <div className="vm-lobby-devices">
-                  {devices.audioinput.length > 0 && (
-                    <select
-                      aria-label="Lobby Microphone"
-                      className="vm-select"
-                      value={selectedDevices.audioinput}
-                      onChange={(e) =>
-                        handleSwitchDevice("audioinput", e.target.value)
-                      }
-                    >
-                      {devices.audioinput.map((d, i) => (
-                        <option key={d.deviceId || i} value={d.deviceId}>
-                          Mic: {d.label || `Microphone ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {devices.videoinput.length > 0 && (
-                    <select
-                      aria-label="Lobby Camera"
-                      className="vm-select"
-                      value={selectedDevices.videoinput}
-                      onChange={(e) =>
-                        handleSwitchDevice("videoinput", e.target.value)
-                      }
-                    >
-                      {devices.videoinput.map((d, i) => (
-                        <option key={d.deviceId || i} value={d.deviceId}>
-                          Cam: {d.label || `Camera ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              )}
+            {hasDeviceOptions && (
+              <div className="vm-lobby-device-toggle-wrap">
+                <button
+                  type="button"
+                  className="vm-lobby-link-btn"
+                  onClick={() => setShowLobbyDevices((v) => !v)}
+                >
+                  {showLobbyDevices
+                    ? "Hide audio & video settings"
+                    : "Switch camera or microphone"}
+                </button>
+
+                {showLobbyDevices && (
+                  <div className="vm-lobby-devices">
+                    {devices.audioinput.length > 0 && (
+                      <select
+                        aria-label="Lobby Microphone"
+                        className="vm-select"
+                        value={selectedDevices.audioinput}
+                        onChange={(e) =>
+                          handleSwitchDevice("audioinput", e.target.value)
+                        }
+                      >
+                        {devices.audioinput.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            Mic: {d.label || `Microphone ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {devices.videoinput.length > 0 && (
+                      <select
+                        aria-label="Lobby Camera"
+                        className="vm-select"
+                        value={selectedDevices.videoinput}
+                        onChange={(e) =>
+                          handleSwitchDevice("videoinput", e.target.value)
+                        }
+                      >
+                        {devices.videoinput.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            Cam: {d.label || `Camera ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="submit"
@@ -1721,11 +1769,31 @@ export default function VideoMeetComponent() {
               disabled={!username.trim() || connecting}
             >
               {connecting
-                ? "Connecting to room..."
+                ? "Connecting..."
                 : location.state?.isNewMeeting
-                  ? "Start Meeting as Organizer"
+                  ? "Start Meeting"
                   : "Join Meeting"}
             </button>
+
+            {!isLoggedIn && (
+              <p className="vm-lobby-guest-note">
+                Joining as a guest.{" "}
+                <button
+                  type="button"
+                  className="vm-lobby-link-btn inline"
+                  onClick={() => {
+                    sessionStorage.setItem(
+                      "postLoginRedirect",
+                      window.location.pathname,
+                    );
+                    navigate("/auth");
+                  }}
+                >
+                  Sign in
+                </button>{" "}
+                to save meeting summary & history.
+              </p>
+            )}
           </form>
         </div>
       </div>
@@ -1783,9 +1851,7 @@ export default function VideoMeetComponent() {
             <ContentCopyIcon style={{ fontSize: "13px" }} />
             {copiedCode && <span className="copied-tag">Copied link!</span>}
           </button>
-          {isOrganizer && (
-            <span className="vm-role-pill">You are the Organizer</span>
-          )}
+          {isOrganizer && <span className="vm-role-pill">Host</span>}
           {!activePinnedId && totalPages > 1 && (
             <div className="vm-room-code-chip vm-page-chip">
               <button
@@ -1851,7 +1917,9 @@ export default function VideoMeetComponent() {
 
       {/* Main Content Stage */}
       <div className="vm-main-stage">
-        <div className={showCodeArena ? "vm-stage-with-code" : "vm-stage-wrapper"}>
+        <div
+          className={showCodeArena ? "vm-stage-with-code" : "vm-stage-wrapper"}
+        >
           {showCodeArena && (
             <Suspense
               fallback={
@@ -1871,6 +1939,19 @@ export default function VideoMeetComponent() {
                 onClose={handleToggleCodeMode}
               />
             </Suspense>
+          )}
+
+          {participants.length <= 1 && !showCodeArena && (
+            <div className="vm-solo-invite-pill">
+              <span>You&apos;re the only one here</span>
+              <button
+                type="button"
+                className="vm-solo-copy-btn"
+                onClick={copyMeetingCode}
+              >
+                {copiedCode ? "Link copied!" : "Copy invite link"}
+              </button>
+            </div>
           )}
 
           <VideoStage
@@ -1905,8 +1986,9 @@ export default function VideoMeetComponent() {
             <div className="vm-drawer-tabs">
               <button
                 type="button"
-                className={`vm-drawer-tab ${activeSidePanel === "people" ? "active" : ""
-                  }`}
+                className={`vm-drawer-tab ${
+                  activeSidePanel === "people" ? "active" : ""
+                }`}
                 onClick={() => setActiveSidePanel("people")}
               >
                 <span>People ({participants.length})</span>
@@ -1914,8 +1996,9 @@ export default function VideoMeetComponent() {
 
               <button
                 type="button"
-                className={`vm-drawer-tab ${activeSidePanel === "chat" ? "active" : ""
-                  }`}
+                className={`vm-drawer-tab ${
+                  activeSidePanel === "chat" ? "active" : ""
+                }`}
                 onClick={() => {
                   setActiveSidePanel("chat");
                   setNewMessages(0);
@@ -1927,8 +2010,9 @@ export default function VideoMeetComponent() {
               {isOrganizer && (
                 <button
                   type="button"
-                  className={`vm-drawer-tab ${activeSidePanel === "host" ? "active" : ""
-                    }`}
+                  className={`vm-drawer-tab ${
+                    activeSidePanel === "host" ? "active" : ""
+                  }`}
                   onClick={() => setActiveSidePanel("host")}
                 >
                   <span>Host</span>
@@ -2012,10 +2096,58 @@ export default function VideoMeetComponent() {
         onToggleSidePanel={handleToggleSidePanel}
         onToggleDeviceMenu={handleToggleDeviceMenu}
         onSwitchDevice={handleSwitchDevice}
-        onEndCall={handleEndCall}
+        onEndCall={handleControlDockEndClick}
+        onCopyInviteLink={copyMeetingCode}
+        copiedCode={copiedCode}
         isCodeMode={showCodeArena}
         onToggleCodeMode={handleToggleCodeMode}
       />
+      {showEndModal && isOrganizer && (
+        <div className="vm-end-backdrop" onClick={() => setShowEndModal(false)}>
+          <div
+            className="vm-end-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vm-end-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="vm-end-title">End or leave meeting?</h3>
+            <p>
+              Ending for all disconnects everyone and saves your code, chat, and
+              attendance summary for 48 hours.
+            </p>
+            <div className="vm-end-actions">
+              <button
+                type="button"
+                className="vm-end-btn-all"
+                onClick={() => {
+                  setShowEndModal(false);
+                  handleEndMeetingForAll();
+                }}
+              >
+                End Meeting for All
+              </button>
+              <button
+                type="button"
+                className="vm-end-btn-leave"
+                onClick={() => {
+                  setShowEndModal(false);
+                  handleLeaveOnly();
+                }}
+              >
+                Leave Meeting Only
+              </button>
+              <button
+                type="button"
+                className="vm-end-btn-cancel"
+                onClick={() => setShowEndModal(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

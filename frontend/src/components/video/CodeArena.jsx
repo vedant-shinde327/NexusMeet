@@ -1,5 +1,5 @@
 // frontend/src/components/video/CodeArena.jsx
-import { memo, useState, useCallback } from "react";
+import { memo, useState, useCallback, useEffect, useRef } from "react";
 import Editor from "@monaco-editor/react";
 import axios from "axios";
 import server from "../../environment";
@@ -7,12 +7,14 @@ import { useCollaborativeCode } from "../../hooks/useCollaborativeCode";
 import "./CodeArena.css";
 
 const LANGUAGES = [
-  { id: "javascript", label: "JavaScript (Node)" },
+  { id: "javascript", label: "JavaScript" },
   { id: "python", label: "Python 3" },
-  { id: "cpp", label: "C++ (GCC)" },
+  { id: "cpp", label: "C++" },
   { id: "java", label: "Java" },
-  { id: "c", label: "C (GCC)" },
+  { id: "c", label: "C" },
 ];
+
+const MOBILE_BREAKPOINT = 820;
 
 function defineNexusObsidianTheme(monaco) {
   monaco.editor.defineTheme("nexus-obsidian", {
@@ -20,18 +22,18 @@ function defineNexusObsidianTheme(monaco) {
     inherit: true,
     rules: [
       { token: "comment", foreground: "64748b", fontStyle: "italic" },
-      { token: "keyword", foreground: "10b981", fontStyle: "bold" },
+      { token: "keyword", foreground: "22d3ee", fontStyle: "bold" },
       { token: "string", foreground: "fbbf24" },
-      { token: "number", foreground: "38bdf8" },
+      { token: "number", foreground: "34d399" },
     ],
     colors: {
-      "editor.background": "#090b0f",
+      "editor.background": "#090d16",
       "editor.foreground": "#f1f5f9",
       "editorLineNumber.foreground": "#475569",
-      "editorLineNumber.activeForeground": "#10b981",
-      "editor.lineHighlightBackground": "#11151c",
-      "editor.selectionBackground": "#10b98133",
-      "editorCursor.foreground": "#10b981",
+      "editorLineNumber.activeForeground": "#22d3ee",
+      "editor.lineHighlightBackground": "#111827",
+      "editor.selectionBackground": "#06b6d433",
+      "editorCursor.foreground": "#22d3ee",
     },
   });
 }
@@ -60,9 +62,34 @@ const CodeArena = memo(function CodeArena({
   const [runError, setRunError] = useState("");
   const [consoleTab, setConsoleTab] = useState("output");
   const [mobileEditUnlocked, setMobileEditUnlocked] = useState(false);
+  const [mobileTab, setMobileTab] = useState("code"); // "code" | "output"
+  const [showMobileOptions, setShowMobileOptions] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () =>
+      typeof window !== "undefined" && window.innerWidth <= MOBILE_BREAKPOINT,
+  );
 
-  const isMobileViewport =
-    typeof window !== "undefined" && window.innerWidth <= 820;
+  const lastOutputRef = useRef(output);
+
+  useEffect(() => {
+    const onResize = () =>
+      setIsMobileViewport(window.innerWidth <= MOBILE_BREAKPOINT);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Auto-switch mobile users to Output tab whenever a NEW run finishes (self or remote)
+  useEffect(() => {
+    if (output && output !== lastOutputRef.current) {
+      lastOutputRef.current = output;
+      if (window.innerWidth <= MOBILE_BREAKPOINT) {
+        setMobileTab("output");
+        setConsoleTab("output");
+      }
+    }
+  }, [output]);
+
   const canWrite =
     isOrganizer ||
     (allowGuestWrite && (!isMobileViewport || mobileEditUnlocked));
@@ -86,20 +113,24 @@ const CodeArena = memo(function CodeArena({
   const handleRunCode = useCallback(async () => {
     const code = getCurrentCode();
     if (!code.trim()) return;
+
     setIsRunning(true);
     setRunError("");
     setConsoleTab("output");
+    if (window.innerWidth <= MOBILE_BREAKPOINT) {
+      setMobileTab("output");
+      setShowMobileOptions(false);
+    }
 
     try {
       const res = await axios.post(`${server}/api/code/execute`, {
         token: localStorage.getItem("token"),
         roomId,
-        // socketId: socketRef.getItem("token"),
+        socketId: socketRef.current?.id || null,
         language,
         code,
         stdin,
       });
-      // Broadcast result so every participant sees the same execution output
       socketRef.current?.emit("code:broadcast-output", {
         roomId,
         result: { ...res.data, code },
@@ -127,17 +158,24 @@ const CodeArena = memo(function CodeArena({
 
   const handleCopyCode = useCallback(() => {
     navigator.clipboard.writeText(getCurrentCode());
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   }, [getCurrentCode]);
 
+  const hasOutputBadge = Boolean(output || runError);
+
   return (
-    <section className="ca-shell" aria-label="Collaborative Code Arena">
-      {/* Top Studio Toolbar */}
-      {/* Inside <header className="ca-toolbar"> */}
+    <section
+      className="ca-shell"
+      data-mobile-tab={mobileTab}
+      aria-label="Collaborative Code Arena"
+    >
+      {/* Top Toolbar */}
       <header className="ca-toolbar">
         <div className="ca-toolbar-left">
           <span className="ca-badge-live">
             <span className="ca-dot" />
-            Code Arena
+            <span className="ca-title-text">Code</span>
           </span>
 
           <select
@@ -160,71 +198,74 @@ const CodeArena = memo(function CodeArena({
           </select>
 
           {interviewMode && (
-            <span className="ca-badge-amber">Interview Mode Active</span>
+            <span className="ca-badge-amber ca-desktop-only">Interview</span>
           )}
 
           {!isOrganizer && !allowGuestWrite && (
-            <span className="ca-badge-muted">View-Only (Host Controlled)</span>
+            <span className="ca-badge-muted ca-desktop-only">View-Only</span>
           )}
           {!isOrganizer && allowGuestWrite && (
-            <span className="ca-badge-live">Edit Access Granted</span>
+            <span className="ca-badge-live ca-desktop-only">Can Edit</span>
           )}
         </div>
 
         <div className="ca-toolbar-right">
-          {isMobileViewport && allowGuestWrite && (
+          {/* Desktop inline controls */}
+          <div className="ca-desktop-controls">
+            {isOrganizer && (
+              <>
+                <button
+                  type="button"
+                  className={`ca-btn-secondary ${allowGuestWrite ? "is-active-green" : ""}`}
+                  onClick={() =>
+                    toggleHostSetting({ allowGuestWrite: !allowGuestWrite })
+                  }
+                  title="Allow or block participants from typing in the code editor"
+                >
+                  {allowGuestWrite ? "Guest Write: ON" : "Guest Write: OFF"}
+                </button>
+
+                <button
+                  type="button"
+                  className={`ca-btn-secondary ${allowGuestRun ? "is-active-green" : ""}`}
+                  onClick={() =>
+                    toggleHostSetting({ allowGuestRun: !allowGuestRun })
+                  }
+                  title="Allow or block participants from running code"
+                >
+                  {allowGuestRun ? "Guest Run: ON" : "Guest Run: OFF"}
+                </button>
+
+                <button
+                  type="button"
+                  className={`ca-btn-secondary ${interviewMode ? "is-active-amber" : ""}`}
+                  onClick={() =>
+                    toggleHostSetting({ interviewMode: !interviewMode })
+                  }
+                  title="Track candidate tab-switch & large-paste signals"
+                >
+                  {interviewMode ? "Interview: ON" : "Interview: OFF"}
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               className="ca-btn-secondary"
-              onClick={() => setMobileEditUnlocked((v) => !v)}
+              onClick={handleCopyCode}
             >
-              {mobileEditUnlocked ? "Lock View" : "Unlock Edit"}
+              {copied ? "Copied" : "Copy"}
             </button>
-          )}
+          </div>
 
-          {isOrganizer && (
-            <>
-              <button
-                type="button"
-                className={`ca-btn-secondary ${allowGuestWrite ? "is-active-green" : ""}`}
-                onClick={() =>
-                  toggleHostSetting({ allowGuestWrite: !allowGuestWrite })
-                }
-                title="Allow or block participants from typing in the code editor"
-              >
-                {allowGuestWrite ? "Guest Write: ON" : "Guest Write: OFF"}
-              </button>
-
-              <button
-                type="button"
-                className={`ca-btn-secondary ${allowGuestRun ? "is-active-green" : ""}`}
-                onClick={() =>
-                  toggleHostSetting({ allowGuestRun: !allowGuestRun })
-                }
-                title="Allow or block participants from running code"
-              >
-                {allowGuestRun ? "Guest Run: ON" : "Guest Run: OFF"}
-              </button>
-
-              <button
-                type="button"
-                className={`ca-btn-secondary ${interviewMode ? "is-active-amber" : ""}`}
-                onClick={() =>
-                  toggleHostSetting({ interviewMode: !interviewMode })
-                }
-                title="Track candidate tab-switch & large-paste signals"
-              >
-                {interviewMode ? "Interview: ON" : "Interview: OFF"}
-              </button>
-            </>
-          )}
-
+          {/* Mobile compact Options toggle (keeps toolbar 1 clean row on phones) */}
           <button
             type="button"
-            className="ca-btn-secondary"
-            onClick={handleCopyCode}
+            className={`ca-btn-secondary ca-mobile-only ${showMobileOptions ? "is-active-green" : ""}`}
+            onClick={() => setShowMobileOptions((v) => !v)}
+            aria-expanded={showMobileOptions}
           >
-            Copy
+            Options
           </button>
 
           <button
@@ -238,17 +279,18 @@ const CodeArena = memo(function CodeArena({
                 : "Compile & Run Code"
             }
           >
-            {isRunning ? "Running..." : canRun ? "▶ Run Code" : "Run Locked"}
+            {isRunning ? "Running..." : canRun ? "▶ Run" : "Locked"}
           </button>
 
           <button
             type="button"
             className="ca-btn-close"
             onClick={onClose}
+            aria-label="Close Code Editor"
             title={
               isOrganizer
-                ? "Close Code Arena for everyone"
-                : "Hide Code Arena on your screen"
+                ? "Close Code Editor for everyone"
+                : "Hide Code Editor on your screen"
             }
           >
             ✕
@@ -256,136 +298,234 @@ const CodeArena = memo(function CodeArena({
         </div>
       </header>
 
-      {/* Monaco Collaborative Editor */}
-      <div className="ca-editor-wrap">
-        <Editor
-          height="100%"
-          language={language}
-          theme="nexus-obsidian"
-          beforeMount={defineNexusObsidianTheme}
-          onMount={bindEditor}
-          options={{
-            readOnly: !canWrite,
-            fontSize: 14,
-            fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            automaticLayout: true,
-            padding: { top: 12, bottom: 12 },
-            smoothScrolling: true,
-            wordWrap: "on",
-          }}
-        />
-      </div>
-
-      {/* Bottom Shared Console + Host Integrity Feed */}
-      <div className="ca-console">
-        <div className="ca-console-tabs">
-          <button
-            type="button"
-            className={`ca-tab ${consoleTab === "output" ? "active" : ""}`}
-            onClick={() => setConsoleTab("output")}
-          >
-            Output
-            {output && (
-              <span
-                className={`ca-exit-pill ${output.exitCode === 0 ? "ok" : "err"}`}
-              >
-                {output.exitCode === 0
-                  ? `✓ ${output.durationMs}ms`
-                  : `Exit ${output.exitCode}`}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`ca-tab ${consoleTab === "stdin" ? "active" : ""}`}
-            onClick={() => setConsoleTab("stdin")}
-          >
-            Input (stdin)
-          </button>
-
-          {isOrganizer && (
+      {/* Collapsible Mobile Options Strip */}
+      {showMobileOptions && (
+        <div className="ca-mobile-options-bar">
+          {!isOrganizer && allowGuestWrite && (
             <button
               type="button"
-              className={`ca-tab ${consoleTab === "signals" ? "active" : ""}`}
-              onClick={() => setConsoleTab("signals")}
+              className={`ca-btn-secondary ${mobileEditUnlocked ? "is-active-green" : ""}`}
+              onClick={() => setMobileEditUnlocked((v) => !v)}
             >
-              Interview Signals
-              {integrityEvents.length > 0 && (
-                <span className="ca-signal-count">
-                  {integrityEvents.length}
+              {mobileEditUnlocked ? "Editing: ON" : "Unlock Edit"}
+            </button>
+          )}
+
+          {!isOrganizer && !allowGuestWrite && (
+            <span className="ca-badge-muted">View-Only (Host Controlled)</span>
+          )}
+
+          {isOrganizer && (
+            <>
+              <button
+                type="button"
+                className={`ca-btn-secondary ${allowGuestWrite ? "is-active-green" : ""}`}
+                onClick={() =>
+                  toggleHostSetting({ allowGuestWrite: !allowGuestWrite })
+                }
+              >
+                {allowGuestWrite ? "Guest Write: ON" : "Guest Write: OFF"}
+              </button>
+
+              <button
+                type="button"
+                className={`ca-btn-secondary ${allowGuestRun ? "is-active-green" : ""}`}
+                onClick={() =>
+                  toggleHostSetting({ allowGuestRun: !allowGuestRun })
+                }
+              >
+                {allowGuestRun ? "Guest Run: ON" : "Guest Run: OFF"}
+              </button>
+
+              <button
+                type="button"
+                className={`ca-btn-secondary ${interviewMode ? "is-active-amber" : ""}`}
+                onClick={() =>
+                  toggleHostSetting({ interviewMode: !interviewMode })
+                }
+              >
+                {interviewMode ? "Interview: ON" : "Interview: OFF"}
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="ca-btn-secondary"
+            onClick={handleCopyCode}
+          >
+            {copied ? "Copied!" : "Copy Code"}
+          </button>
+        </div>
+      )}
+
+      {/* Mobile Full-Height Switcher: Code | Output */}
+      <div className="ca-mobile-tabs" role="tablist" aria-label="Editor View">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === "code"}
+          className={`ca-mobile-tab ${mobileTab === "code" ? "active" : ""}`}
+          onClick={() => setMobileTab("code")}
+        >
+          Code
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === "output"}
+          className={`ca-mobile-tab ${mobileTab === "output" ? "active" : ""}`}
+          onClick={() => setMobileTab("output")}
+        >
+          Output & Input
+          {hasOutputBadge && (
+            <span
+              className={`ca-mobile-dot ${
+                runError || (output && output.exitCode !== 0) ? "err" : "ok"
+              }`}
+            />
+          )}
+        </button>
+      </div>
+
+      {/* Main Workspace: Editor + Console */}
+      <div className="ca-workspace">
+        <div className="ca-editor-wrap">
+          <Editor
+            height="100%"
+            language={language}
+            theme="nexus-obsidian"
+            beforeMount={defineNexusObsidianTheme}
+            onMount={bindEditor}
+            options={{
+              readOnly: !canWrite,
+              fontSize: isMobileViewport ? 13 : 14,
+              fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
+              minimap: { enabled: false },
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+              padding: { top: 12, bottom: 12 },
+              smoothScrolling: true,
+              wordWrap: "on",
+              lineNumbersMinChars: isMobileViewport ? 3 : 4,
+              folding: !isMobileViewport,
+            }}
+          />
+        </div>
+
+        <div className="ca-console">
+          <div className="ca-console-tabs">
+            <button
+              type="button"
+              className={`ca-tab ${consoleTab === "output" ? "active" : ""}`}
+              onClick={() => setConsoleTab("output")}
+            >
+              Output
+              {output && (
+                <span
+                  className={`ca-exit-pill ${output.exitCode === 0 ? "ok" : "err"}`}
+                >
+                  {output.exitCode === 0
+                    ? `✓ ${output.durationMs}ms`
+                    : `Exit ${output.exitCode}`}
                 </span>
               )}
             </button>
-          )}
-        </div>
 
-        <div className="ca-console-body">
-          {consoleTab === "output" && (
-            <div className="ca-output-scroll">
-              {runError && <pre className="ca-stderr">{runError}</pre>}
-              {!runError && !output && (
-                <p className="ca-empty-hint">
-                  Click <strong>▶ Run Code</strong> to compile and execute in
-                  the shared sandbox.
-                </p>
-              )}
-              {output && (
-                <>
-                  <div className="ca-output-meta">
-                    Ran by <strong>{output.executedBy}</strong> ·{" "}
-                    {output.language} · {output.durationMs}ms
-                  </div>
-                  {output.stdout && (
-                    <pre className="ca-stdout">{output.stdout}</pre>
-                  )}
-                  {output.stderr && (
-                    <pre className="ca-stderr">{output.stderr}</pre>
-                  )}
-                  {!output.stdout && !output.stderr && (
-                    <p className="ca-empty-hint">
-                      Program exited with no output.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          )}
+            <button
+              type="button"
+              className={`ca-tab ${consoleTab === "stdin" ? "active" : ""}`}
+              onClick={() => setConsoleTab("stdin")}
+            >
+              Input (stdin)
+            </button>
 
-          {consoleTab === "stdin" && (
-            <textarea
-              className="ca-stdin-box"
-              value={stdin}
-              onChange={(e) => setStdin(e.target.value)}
-              placeholder="Enter custom program input (stdin) here before clicking Run Code..."
-            />
-          )}
+            {isOrganizer && (
+              <button
+                type="button"
+                className={`ca-tab ${consoleTab === "signals" ? "active" : ""}`}
+                onClick={() => setConsoleTab("signals")}
+              >
+                Signals
+                {integrityEvents.length > 0 && (
+                  <span className="ca-signal-count">
+                    {integrityEvents.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
 
-          {consoleTab === "signals" && isOrganizer && (
-            <div className="ca-signals-list">
-              {integrityEvents.length === 0 ? (
-                <p className="ca-empty-hint">
-                  No tab-switch or large-paste signals recorded. Enable
-                  Interview Mode to monitor.
-                </p>
-              ) : (
-                integrityEvents.map((ev, idx) => (
-                  <div key={idx} className="ca-signal-row">
-                    <span className="ca-signal-tag">
-                      {ev.type.replace("_", " ")}
-                    </span>
-                    <span className="ca-signal-user">{ev.username}</span>
-                    <span className="ca-signal-detail">{ev.detail}</span>
-                    <span className="ca-signal-time">
-                      {new Date(ev.timestamp).toLocaleTimeString()}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          <div className="ca-console-body">
+            {consoleTab === "output" && (
+              <div className="ca-output-scroll">
+                {isRunning && (
+                  <p className="ca-empty-hint">Compiling and running code...</p>
+                )}
+                {!isRunning && runError && (
+                  <pre className="ca-stderr">{runError}</pre>
+                )}
+                {!isRunning && !runError && !output && (
+                  <p className="ca-empty-hint">
+                    Click <strong>▶ Run</strong> to execute code in the shared
+                    sandbox.
+                  </p>
+                )}
+                {!isRunning && output && (
+                  <>
+                    <div className="ca-output-meta">
+                      Ran by <strong>{output.executedBy}</strong> ·{" "}
+                      {output.language} · {output.durationMs}ms
+                    </div>
+                    {output.stdout && (
+                      <pre className="ca-stdout">{output.stdout}</pre>
+                    )}
+                    {output.stderr && (
+                      <pre className="ca-stderr">{output.stderr}</pre>
+                    )}
+                    {!output.stdout && !output.stderr && (
+                      <p className="ca-empty-hint">
+                        Program exited with no output.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {consoleTab === "stdin" && (
+              <textarea
+                className="ca-stdin-box"
+                value={stdin}
+                onChange={(e) => setStdin(e.target.value)}
+                placeholder="Enter custom program input (stdin) here before clicking Run..."
+              />
+            )}
+
+            {consoleTab === "signals" && isOrganizer && (
+              <div className="ca-signals-list">
+                {integrityEvents.length === 0 ? (
+                  <p className="ca-empty-hint">
+                    No tab-switch or large-paste signals recorded. Enable
+                    Interview Mode to monitor.
+                  </p>
+                ) : (
+                  integrityEvents.map((ev, idx) => (
+                    <div key={idx} className="ca-signal-row">
+                      <span className="ca-signal-tag">
+                        {ev.type.replace("_", " ")}
+                      </span>
+                      <span className="ca-signal-user">{ev.username}</span>
+                      <span className="ca-signal-detail">{ev.detail}</span>
+                      <span className="ca-signal-time">
+                        {new Date(ev.timestamp).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </section>

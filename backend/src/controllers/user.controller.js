@@ -77,59 +77,97 @@ const getUserHistory = async (req, res) => {
   const { token } = req.query;
 
   if (!token) {
-    return res.status(httpStatus.BAD_REQUEST).json({ message: "Token is required" });
+    return res
+      .status(httpStatus.BAD_REQUEST)
+      .json({ message: "Token is required" });
   }
 
   try {
-    const user = await User.findOne({ token }).select("username").lean();
+    // FIXED: select BOTH username and name so identityMatches actually includes user.name
+    const user = await User.findOne({ token }).select("username name").lean();
     if (!user) {
-      return res.status(httpStatus.UNAUTHORIZED).json({ message: "Invalid session token" });
+      return res
+        .status(httpStatus.UNAUTHORIZED)
+        .json({ message: "Invalid session token" });
     }
-    const meetings = await Meeting.find({ user_id: user.username })
+
+    const normUsername = String(user.username || "")
+      .trim()
+      .toLowerCase();
+    const normName = String(user.name || "")
+      .trim()
+      .toLowerCase();
+    const identityMatches = [
+      ...new Set([normUsername, normName].filter(Boolean)),
+    ];
+
+    const meetings = await Meeting.find({
+      $and: [
+        {
+          $or: [
+            { user_id: user.username },
+            { organizerToken: token },
+            { "vault.attendeeUsernames": { $in: identityMatches } },
+          ],
+        },
+        {
+          $or: [
+            { expiresAt: { $exists: false } },
+            { expiresAt: { $gt: new Date() } },
+          ],
+        },
+      ],
+    })
+      .select(
+        "-vault.chatSnapshot -vault.finalCode -vault.executionHistory -vault.integrityEvents -vault.hostPrivateNotes",
+      )
       .sort({ date: -1 })
-      .limit(100)
       .lean();
+
     return res.json(meetings);
   } catch (e) {
-    return res.status(500).json({ message: `Something went wrong: ${e.message}` });
+    return res
+      .status(500)
+      .json({ message: `Something went wrong: ${e.message}` });
   }
 };
 
 const addToHistory = async (req, res) => {
   const { token, meeting_code } = req.body || {};
+  const cleanCode = String(meeting_code || "").trim();
 
-  if (!token || !meeting_code) {
+  if (!token || !cleanCode) {
     return res
       .status(httpStatus.BAD_REQUEST)
       .json({ message: "Token and meeting_code are required" });
   }
 
-const meeting = await Meeting.findOneAndUpdate(
-  { user_id: user.username, meetingCode: meeting_code },
-  {
-    $set: { date: new Date() },
-    $setOnInsert: {
-      user_id: user.username,
-      meetingCode: meeting_code,
-      expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
-    },
-  },
-  { upsert: true, new: true }
-);
-
   try {
     const user = await User.findOne({ token }).select("username").lean();
     if (!user) {
-      return res.status(httpStatus.UNAUTHORIZED).json({ message: "Invalid session token" });
+      return res
+        .status(httpStatus.UNAUTHORIZED)
+        .json({ message: "Invalid session token" });
     }
-    const newMeeting = new Meeting({
-      user_id: user.username,
-      meetingCode: meeting_code,
-    });
-    await newMeeting.save();
+
+    await Meeting.findOneAndUpdate(
+      { user_id: user.username, meetingCode: cleanCode },
+      {
+        $set: { date: new Date() },
+        $setOnInsert: {
+          user_id: user.username,
+          meetingCode: cleanCode,
+          expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+        },
+      },
+      { upsert: true, returnDocument: "after" },
+    );
+
     return res.status(httpStatus.CREATED).json({ message: "Added to history" });
   } catch (e) {
-    return res.status(500).json({ message: `Something went wrong: ${e.message}` });
+    return res
+      .status(500)
+      .json({ message: `Something went wrong: ${e.message}` });
   }
 };
 

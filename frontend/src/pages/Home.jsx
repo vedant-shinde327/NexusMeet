@@ -2,13 +2,13 @@ import CallEndIcon from "@mui/icons-material/CallEnd";
 import ChatIcon from "@mui/icons-material/Chat";
 import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
+import CodeIcon from "@mui/icons-material/Code";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import LockIcon from "@mui/icons-material/Lock";
 import LogoutIcon from "@mui/icons-material/Logout";
 import MicIcon from "@mui/icons-material/Mic";
 import PersonIcon from "@mui/icons-material/Person";
 import RestoreIcon from "@mui/icons-material/Restore";
-import ScreenShareIcon from "@mui/icons-material/ScreenShare";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import axios from "axios";
 import { useContext, useEffect, useState } from "react";
@@ -39,6 +39,23 @@ const getDefaultFutureTime = () => {
   return `${hrs}:${mins}`;
 };
 
+const formatLiveCountdown = (isoString, nowMs) => {
+  if (!isoString) return "";
+  const diff = new Date(isoString).getTime() - nowMs;
+  if (diff <= 0) return "Starting now";
+
+  const totalSec = Math.floor(diff / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hrs = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+
+  if (days > 0) {
+    return `${days}d ${String(hrs).padStart(2, "0")}h ${String(mins).padStart(2, "0")}m`;
+  }
+  return `${String(hrs).padStart(2, "0")}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+};
+
 function Home() {
   const navigate = useNavigate();
   const [meetingInput, setMeetingInput] = useState("");
@@ -47,7 +64,7 @@ function Home() {
 
   const [scheduledMeetings, setScheduledMeetings] = useState(() => {
     try {
-      localStorage.removeItem("nexus_scheduled_meetings"); // Clear legacy global key
+      localStorage.removeItem("nexus_scheduled_meetings");
       const storageKey = getScheduleStorageKey();
       if (!storageKey) return [];
       const cached = localStorage.getItem(storageKey);
@@ -68,15 +85,16 @@ function Home() {
   const [scheduleTime, setScheduleTime] = useState(getDefaultFutureTime);
   const [scheduleWaitingRoom, setScheduleWaitingRoom] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [copiedKey, setCopiedKey] = useState(null);
-  const [currentTime, setCurrentTime] = useState(null);
+  const [currentTime, setCurrentTime] = useState(() => Date.now());
 
   const displayName =
     userData?.name || localStorage.getItem("userName") || "Organizer";
+  const firstName = displayName.trim().split(/\s+/)[0] || "there";
   const currentUsername =
     userData?.username || localStorage.getItem("userName") || "";
 
-  // Authoritatively replaces state and per-user cache with active upcoming meetings only
   const syncMeetingsState = (list) => {
     const cutoff = Date.now() - 6 * 60 * 60 * 1000;
     const map = new Map();
@@ -127,7 +145,6 @@ function Home() {
         params: { token, _t: Date.now() },
       });
       if (Array.isArray(res.data)) {
-        // Use backend list as authoritative source of truth (do not re-merge old cache)
         syncMeetingsState(res.data);
       }
     } catch (e) {
@@ -138,14 +155,13 @@ function Home() {
   useEffect(() => {
     warmupBackend();
     let isMounted = true;
+
     const initDashboard = async () => {
-      let uname = userData?.username || "";
       try {
         if (!userData) {
           const profile = await getUserProfile();
           if (profile && isMounted) {
             setUserData(profile);
-            uname = profile.username || "";
             if (profile.name) {
               localStorage.setItem("userName", profile.name);
             }
@@ -154,20 +170,37 @@ function Home() {
       } catch (e) {
         console.error("Failed to load user data:", e);
       }
+
       if (isMounted) {
-        loadScheduledMeetings(uname);
+        loadScheduledMeetings();
       }
     };
 
     initDashboard();
-
-    // Keep relative countdown badges current without reading the clock during render.
-    const timer = setInterval(() => setCurrentTime(Date.now()), 30000);
     return () => {
       isMounted = false;
-      clearInterval(timer);
     };
   }, []);
+
+  // Tick every 1s when a scheduled meeting exists (live countdown), otherwise every 30s for clock
+  useEffect(() => {
+    const intervalMs = scheduledMeetings.length > 0 ? 1000 : 30000;
+    const timer = setInterval(() => setCurrentTime(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [scheduledMeetings.length]);
+
+  // Close open modals on Escape
+  useEffect(() => {
+    if (!showScheduleModal && !createdMeetingModal) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setShowScheduleModal(false);
+        setCreatedMeetingModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showScheduleModal, createdMeetingModal]);
 
   const extractRoomCode = (rawInput) => {
     const trimmed = rawInput.trim();
@@ -188,9 +221,8 @@ function Home() {
     return trimmed;
   };
 
-  const buildFullMeetingLink = (code) => {
-    return `${window.location.origin}/meeting/${code}`;
-  };
+  const buildFullMeetingLink = (code) =>
+    `${window.location.origin}/meeting/${code}`;
 
   const handleCopyText = (text, key) => {
     navigator.clipboard.writeText(text);
@@ -200,8 +232,8 @@ function Home() {
     }, 2000);
   };
 
-  // 1. Create Instant Meeting & Immediately Add to Upcoming List
   const createInstantMeeting = async () => {
+    setActionError("");
     setCreating(true);
     try {
       const token = localStorage.getItem("token");
@@ -227,16 +259,20 @@ function Home() {
       });
     } catch (e) {
       console.error(e);
+      setActionError(
+        e.response?.data?.message ||
+          "Could not create meeting room. Check your connection and try again.",
+      );
     } finally {
       setCreating(false);
     }
   };
 
-  // 2. Schedule Meeting for Later & Immediately Show in Upcoming List
   const handleCreateScheduledMeeting = async (e) => {
     e.preventDefault();
     if (!scheduleDate || !scheduleTime) return;
 
+    setActionError("");
     setCreating(true);
     try {
       const token = localStorage.getItem("token");
@@ -264,9 +300,7 @@ function Home() {
         isScheduled: true,
       };
 
-      // Update state & localStorage immediately so it shows right now
       syncMeetingsState([...scheduledMeetings, createdItem]);
-
       setShowScheduleModal(false);
       setScheduleTitle("");
 
@@ -276,6 +310,10 @@ function Home() {
       });
     } catch (err) {
       console.error("Error scheduling meeting:", err);
+      setActionError(
+        err.response?.data?.message ||
+          "Could not schedule meeting. Please try again.",
+      );
     } finally {
       setCreating(false);
     }
@@ -295,6 +333,17 @@ function Home() {
     }
   };
 
+  const handleStartScheduledRoom = async (code) => {
+    try {
+      await addToUserHistory(code);
+    } catch {
+      // Ignore history log errors
+    }
+    navigate(`/meeting/${code}`, {
+      state: { isNewMeeting: true },
+    });
+  };
+
   const handleLogout = () => {
     clearAuthSession();
     setUserData(null);
@@ -308,14 +357,14 @@ function Home() {
     try {
       await addToUserHistory(cleanCode);
     } catch {
-      // Proceed to meeting even if history logging fails
+      // Proceed even if history log fails
     }
-    navigate(`/meeting/${cleanCode}`);
+    navigate(`/meeting/${encodeURIComponent(cleanCode)}`);
   };
 
   const getUserInitials = (name) => {
     if (!name || name === "Organizer") return "NM";
-    const parts = name.trim().split(" ");
+    const parts = name.trim().split(/\s+/);
     if (parts.length >= 2) {
       return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
     }
@@ -336,7 +385,6 @@ function Home() {
 
   const getRelativeStatus = (isoString) => {
     if (!isoString) return { label: "Ready", isReady: true };
-    if (currentTime === null) return { label: "Checking...", isReady: false };
     const diffMs = new Date(isoString).getTime() - currentTime;
     const diffMins = Math.round(diffMs / 60000);
 
@@ -355,13 +403,35 @@ function Home() {
   };
 
   const initials = getUserInitials(displayName);
+  const nextScheduled = scheduledMeetings[0] || null;
+  const nextCountdown = nextScheduled
+    ? formatLiveCountdown(nextScheduled.scheduledAt, currentTime)
+    : "";
+  const nextStatus = nextScheduled
+    ? getRelativeStatus(nextScheduled.scheduledAt)
+    : null;
+
+  const formattedClock = new Date(currentTime).toLocaleString("en-IN", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
 
   return (
     <div className="home-container">
       <header className="home-nav">
         <div className="navHeader" onClick={() => navigate("/home")}>
           <div className="nav-logo-box">
-            <img src="/favicon.svg" alt="NexusMeet" className="NexusLogo" width="20" height="20" />
+            <img
+              src="/favicon.svg"
+              alt="NexusMeet"
+              className="NexusLogo"
+              width="20"
+              height="20"
+            />
           </div>
           <h2 className="NexusHeading">NexusMeet</h2>
         </div>
@@ -397,74 +467,128 @@ function Home() {
       </header>
 
       <main className="meetContainer">
-        <div className="leftPanel">
-          <div className="dashboard-card">
-            <div className="dashboard-badge">
-              <span className="badge-dot" />
-              <span>WebRTC Studio · Instant & Scheduled Links</span>
-            </div>
-
-            <h1 className="dashboard-title">
-              Providing Quality Video Call Just Like Quality Education.
-            </h1>
-
+        {/* Top Greeting Header */}
+        <div className="home-welcome-bar">
+          <div>
+            <h1 className="dashboard-title">Welcome back, {firstName}</h1>
             <p className="subTitle">
-              Start an instant room, schedule a session for a specific time, or
-              paste a meeting link or code to join.
+              Launch an instant room, schedule a time-locked call, or paste a
+              meeting code to join.
             </p>
+          </div>
+          <div className="home-clock-pill">
+            <span className="badge-dot" />
+            <span>{formattedClock}</span>
+          </div>
+        </div>
 
-            <div className="dashboard-actions-group">
-              <form className="action-row" onSubmit={handleJoinVideoCall}>
-                <input
-                  type="text"
-                  className="dashboard-native-input"
-                  placeholder="Paste meeting link or code (e.g. nxm-4f9a-k2p)"
-                  value={meetingInput}
-                  onChange={(e) => setMeetingInput(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="dash-btn-primary"
-                  disabled={!meetingInput.trim()}
-                >
-                  Join room
-                </button>
-              </form>
+        {/* ── Left Column: Start a Session Launcher + Upcoming List ── */}
+        <section className="leftPanel" aria-label="Start or join a meeting">
+          <div className="dashboard-card">
+            <div className="home-card-label">Start a session</div>
 
-              <div className="dashboard-divider">
-                <span>or create a meeting link</span>
-              </div>
+            <div className="home-quick-actions">
+              <button
+                type="button"
+                className="home-action-tile primary"
+                onClick={createInstantMeeting}
+                disabled={creating}
+              >
+                <span className="home-tile-icon primary">
+                  <VideocamIcon style={{ fontSize: 22 }} />
+                </span>
+                <span className="home-tile-body">
+                  <strong className="home-tile-title">
+                    {creating ? "Creating room..." : "New instant meeting"}
+                  </strong>
+                  <span className="home-tile-desc">
+                    Generate a shareable link and enter immediately
+                  </span>
+                </span>
+              </button>
 
-              <div className="dashboard-create-grid">
-                <button
-                  type="button"
-                  className="dash-btn-primary"
-                  onClick={createInstantMeeting}
-                  disabled={creating}
-                >
-                  <VideocamIcon style={{ fontSize: 18 }} />
-                  <span>New instant meeting</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="dash-btn-secondary"
-                  onClick={() => {
-                    setScheduleDate(getLocalTodayDate());
-                    setScheduleTime(getDefaultFutureTime());
-                    setShowScheduleModal(true);
-                  }}
-                >
-                  <RestoreIcon style={{ fontSize: 18 }} />
-                  <span>Schedule for later</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                className="home-action-tile"
+                onClick={() => {
+                  setActionError("");
+                  setScheduleDate(getLocalTodayDate());
+                  setScheduleTime(getDefaultFutureTime());
+                  setShowScheduleModal(true);
+                }}
+              >
+                <span className="home-tile-icon">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                    <line x1="16" y1="2" x2="16" y2="6" />
+                    <line x1="8" y1="2" x2="8" y2="6" />
+                    <line x1="3" y1="10" x2="21" y2="10" />
+                  </svg>
+                </span>
+                <span className="home-tile-body">
+                  <strong className="home-tile-title">
+                    Schedule for later
+                  </strong>
+                  <span className="home-tile-desc">
+                    Set a date, time, and waiting room access
+                  </span>
+                </span>
+              </button>
             </div>
 
-            {/* Always-Visible Upcoming Scheduled Meetings Ledger */}
+            {actionError && (
+              <div className="profile-feedback error" role="alert">
+                {actionError}
+              </div>
+            )}
+
+            <div className="dashboard-divider">
+              <span>or join an existing room</span>
+            </div>
+
+            <form className="action-row" onSubmit={handleJoinVideoCall}>
+              <input
+                type="text"
+                className="dashboard-native-input"
+                placeholder="Paste meeting link or room code"
+                aria-label="Meeting link or room code"
+                value={meetingInput}
+                onChange={(e) => setMeetingInput(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="dash-btn-primary"
+                disabled={!meetingInput.trim()}
+              >
+                Join room
+              </button>
+            </form>
+
+            <div className="home-feature-pills">
+              <span className="home-feature-pill">
+                <span className="home-pill-dot" /> Live Code Arena built in
+              </span>
+              <span className="home-feature-pill">
+                <span className="home-pill-dot" /> Guests join via 1 link
+              </span>
+              <span className="home-feature-pill">
+                <span className="home-pill-dot" /> 48h auto-saved Vaults
+              </span>
+            </div>
+
+            {/* Upcoming Scheduled Meetings Ledger */}
             <div className="scheduled-list-section">
               <div className="scheduled-list-header">
-                <span>Upcoming & active rooms</span>
+                <span>Upcoming scheduled rooms</span>
                 <span className="scheduled-count">
                   {scheduledMeetings.length}
                 </span>
@@ -523,7 +647,7 @@ function Home() {
                             ) : (
                               <>
                                 <ContentCopyIcon style={{ fontSize: 13 }} />
-                                <span>Copy link</span>
+                                <span>Copy</span>
                               </>
                             )}
                           </button>
@@ -531,16 +655,9 @@ function Home() {
                           <button
                             type="button"
                             className="history-rejoin-btn"
-                            onClick={async () => {
-                              try {
-                                await addToUserHistory(item.meetingCode);
-                              } catch {
-                                // Ignore history log errors
-                              }
-                              navigate(`/meeting/${item.meetingCode}`, {
-                                state: { isNewMeeting: true },
-                              });
-                            }}
+                            onClick={() =>
+                              handleStartScheduledRoom(item.meetingCode)
+                            }
                           >
                             Start
                           </button>
@@ -549,6 +666,7 @@ function Home() {
                             type="button"
                             className="scheduled-delete-btn"
                             title="Remove room from list"
+                            aria-label={`Remove ${item.title}`}
                             onClick={() =>
                               handleDeleteScheduled(item.meetingCode)
                             }
@@ -563,18 +681,25 @@ function Home() {
               )}
             </div>
           </div>
-        </div>
+        </section>
 
-        <div className="rightPanel">
+        {/* ── Right Column: Studio Preview Card with User Identity & Live Countdown ── */}
+        <aside className="rightPanel" aria-label="Studio workspace preview">
           <div className="home-spotlight-mockup">
             <div className="spotlight-top-bar">
               <div className="spotlight-badge-secure">
                 <LockIcon style={{ fontSize: 13 }} />
-                <span>E2EE · SRTP</span>
+                <span>LiveKit SFU · Ready</span>
               </div>
               <div className="spotlight-latency">
                 <span className="latency-dot" />
-                <span>18ms · 1080p60</span>
+                <span>
+                  {nextScheduled
+                    ? nextStatus?.isReady
+                      ? "Room open"
+                      : `Next in ${nextCountdown}`
+                    : "Standby"}
+                </span>
               </div>
             </div>
 
@@ -582,46 +707,87 @@ function Home() {
               <div className="spotlight-avatar-wrap">
                 <div className="spotlight-avatar-initials">{initials}</div>
               </div>
+
               <div className="spotlight-speaker-info">
                 <span className="spotlight-name">{displayName}</span>
-                <span className="spotlight-role">Organizer · Studio Audio</span>
+                <span className="spotlight-role">
+                  {currentUsername
+                    ? `@${currentUsername} · Host`
+                    : "Meeting Host"}
+                </span>
               </div>
 
               <div className="spotlight-telemetry-pill">
-                <MicIcon style={{ fontSize: 13 }} />
-                <span>48kHz · -12 dB</span>
+                <CodeIcon style={{ fontSize: 14 }} />
+                <span>Video + Collaborative Code Arena</span>
               </div>
 
               <div className="spotlight-thumb-tile">
-                <div className="thumb-avatar">JS</div>
-                <span className="thumb-name">Jessica</span>
+                <div className="thumb-avatar">G</div>
+                <span className="thumb-name">Guest</span>
                 <span className="thumb-mic">
                   <MicIcon style={{ fontSize: 11 }} />
                 </span>
               </div>
             </div>
 
-            <div className="spotlight-control-deck">
+            {/* Live Next Scheduled Meeting Countdown Strip (Appears automatically when a meeting is scheduled) */}
+            {nextScheduled && (
+              <div className="spotlight-countdown-bar">
+                <div className="spotlight-countdown-info">
+                  <span className="spotlight-countdown-eyebrow">
+                    Next scheduled room
+                  </span>
+                  <span className="spotlight-countdown-title">
+                    {nextScheduled.title}
+                  </span>
+                  <span className="spotlight-countdown-meta">
+                    {formatScheduleTimestamp(nextScheduled.scheduledAt)} ·{" "}
+                    {nextScheduled.meetingCode}
+                  </span>
+                </div>
+
+                <div className="spotlight-countdown-right">
+                  <span
+                    className={`spotlight-timer-badge ${
+                      nextStatus?.isReady ? "ready" : ""
+                    }`}
+                  >
+                    {nextCountdown}
+                  </span>
+                  <button
+                    type="button"
+                    className="spotlight-start-btn"
+                    onClick={() =>
+                      handleStartScheduledRoom(nextScheduled.meetingCode)
+                    }
+                  >
+                    Start →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="spotlight-control-deck" aria-hidden="true">
               <span className="spotlight-btn">
                 <MicIcon style={{ fontSize: 16 }} />
               </span>
               <span className="spotlight-btn">
                 <VideocamIcon style={{ fontSize: 16 }} />
               </span>
-              <span className="spotlight-btn screen">
-                <ScreenShareIcon style={{ fontSize: 16 }} />
-                <span>Share</span>
+              <span className="spotlight-btn code-active">
+                <CodeIcon style={{ fontSize: 16 }} />
+                <span>Code</span>
               </span>
               <span className="spotlight-btn chat">
                 <ChatIcon style={{ fontSize: 15 }} />
-                <span className="chat-badge">3</span>
               </span>
               <span className="spotlight-btn leave">
                 <CallEndIcon style={{ fontSize: 16 }} />
               </span>
             </div>
           </div>
-        </div>
+        </aside>
       </main>
 
       {/* ── MODAL 1: Schedule Meeting for Later ── */}
@@ -632,22 +798,25 @@ function Home() {
         >
           <div
             className="landing-modal-card schedule-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="schedule-modal-title"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="landing-modal-header">
-              <h3>Schedule a meeting</h3>
+              <h3 id="schedule-modal-title">Schedule a meeting</h3>
               <button
                 type="button"
                 className="landing-modal-close"
+                aria-label="Close modal"
                 onClick={() => setShowScheduleModal(false)}
               >
                 ×
               </button>
             </div>
             <p className="landing-modal-desc">
-              Create a dedicated link for a specific date and time. Your room
-              will appear immediately in your Upcoming list so you can start it
-              whenever you are ready.
+              Create a dedicated link for a specific date and time. Guests can
+              enter 5 minutes before the scheduled start.
             </p>
 
             <form
@@ -655,23 +824,34 @@ function Home() {
               onSubmit={handleCreateScheduledMeeting}
             >
               <div className="profile-field">
-                <label className="profile-label">Meeting title</label>
+                <label className="profile-label" htmlFor="schedule-title-input">
+                  Meeting title
+                </label>
                 <input
+                  id="schedule-title-input"
                   type="text"
                   className="profile-input"
-                  placeholder="e.g. Client Architecture Review"
+                  placeholder="e.g. Frontend Technical Interview"
                   value={scheduleTitle}
                   onChange={(e) => setScheduleTitle(e.target.value)}
+                  autoFocus
                   required
                 />
               </div>
 
               <div className="schedule-datetime-grid">
                 <div className="profile-field">
-                  <label className="profile-label">Date</label>
+                  <label
+                    className="profile-label"
+                    htmlFor="schedule-date-input"
+                  >
+                    Date
+                  </label>
                   <input
+                    id="schedule-date-input"
                     type="date"
-                    className="profile-input"
+                    className="profile-input home-datetime-input"
+                    min={getLocalTodayDate()}
                     value={scheduleDate}
                     onChange={(e) => setScheduleDate(e.target.value)}
                     required
@@ -679,10 +859,16 @@ function Home() {
                 </div>
 
                 <div className="profile-field">
-                  <label className="profile-label">Start time</label>
+                  <label
+                    className="profile-label"
+                    htmlFor="schedule-time-input"
+                  >
+                    Start time
+                  </label>
                   <input
+                    id="schedule-time-input"
                     type="time"
-                    className="profile-input"
+                    className="profile-input home-datetime-input"
                     value={scheduleTime}
                     onChange={(e) => setScheduleTime(e.target.value)}
                     required
@@ -696,7 +882,7 @@ function Home() {
                   checked={scheduleWaitingRoom}
                   onChange={(e) => setScheduleWaitingRoom(e.target.checked)}
                 />
-                <span>Enable Waiting Room (Organizer must admit guests)</span>
+                <span>Enable Waiting Room (Host must admit guests)</span>
               </label>
 
               <div className="schedule-modal-actions">
@@ -712,7 +898,7 @@ function Home() {
                   className="dash-btn-primary"
                   disabled={creating}
                 >
-                  {creating ? "Generating link..." : "Create meeting link"}
+                  {creating ? "Creating link..." : "Create meeting link"}
                 </button>
               </div>
             </form>
@@ -728,13 +914,17 @@ function Home() {
         >
           <div
             className="landing-modal-card schedule-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="created-modal-title"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="landing-modal-header">
-              <h3>Your meeting link is ready</h3>
+              <h3 id="created-modal-title">Your meeting link is ready</h3>
               <button
                 type="button"
                 className="landing-modal-close"
+                aria-label="Close modal"
                 onClick={() => setCreatedMeetingModal(null)}
               >
                 ×
@@ -742,10 +932,18 @@ function Home() {
             </div>
 
             <p className="landing-modal-desc">
-              This room is now saved to your{" "}
-              <strong>Upcoming & active rooms</strong> list on the dashboard.
-              Share the link below and click <strong>Start</strong> whenever you
-              are ready.
+              {createdMeetingModal.isScheduled ? (
+                <>
+                  Saved to your <strong>Upcoming scheduled rooms</strong> list
+                  with a live countdown. Share the link below and click{" "}
+                  <strong>Start</strong> when ready.
+                </>
+              ) : (
+                <>
+                  Share this link with anyone you want to invite — guests can
+                  join directly in their browser with just their name.
+                </>
+              )}
             </p>
 
             <div className="share-link-box">
@@ -767,6 +965,7 @@ function Home() {
                   readOnly
                   className="share-url-input"
                   value={createdMeetingModal.fullLink}
+                  onFocus={(e) => e.target.select()}
                 />
                 <button
                   type="button"
@@ -783,7 +982,7 @@ function Home() {
                 type="button"
                 className="share-invite-btn"
                 onClick={() => {
-                  const inviteText = `${displayName} is inviting you to a NexusMeet session: "${
+                  const inviteText = `${displayName} invited you to a NexusMeet session: "${
                     createdMeetingModal.title
                   }"\nTime: ${formatScheduleTimestamp(
                     createdMeetingModal.scheduledAt,
@@ -808,25 +1007,20 @@ function Home() {
                 className="dash-btn-secondary"
                 onClick={() => setCreatedMeetingModal(null)}
               >
-                Done (Start later)
+                {createdMeetingModal.isScheduled ? "Done" : "Close"}
               </button>
               <button
                 type="button"
                 className="dash-btn-primary"
-                onClick={async () => {
+                onClick={() => {
                   const code = createdMeetingModal.meetingCode;
                   setCreatedMeetingModal(null);
-                  try {
-                    await addToUserHistory(code);
-                  } catch {
-                    // Ignore history errors
-                  }
-                  navigate(`/meeting/${code}`, {
-                    state: { isNewMeeting: true },
-                  });
+                  handleStartScheduledRoom(code);
                 }}
               >
-                Start room now
+                {createdMeetingModal.isScheduled
+                  ? "Start room now"
+                  : "Enter room now"}
               </button>
             </div>
           </div>

@@ -443,6 +443,7 @@ const ensureRoomLoaded = async (roomId) => {
         isScheduled: Boolean(dbMeeting?.isScheduled),
         organizerSocketId: null,
         organizerKey: dbMeeting?.user_id || null,
+        organizerToken: dbMeeting?.organizerToken || null,
         organizerName: dbMeeting?.organizerName || "Organizer",
         permissions: {
           allowMic: true,
@@ -524,6 +525,7 @@ export const connectToSocket = (server) => {
     const {
       name,
       userKey,
+      accountUsername = null,
       isOrganizer,
       audio = true,
       video = true,
@@ -542,6 +544,7 @@ export const connectToSocket = (server) => {
       socketId: socket.id,
       name: name || "Participant",
       userKey: userKey || socket.id,
+      accountUsername: accountUsername || null,
       isOrganizer: Boolean(isOrganizer),
       audio: Boolean(finalAudio),
       video: Boolean(finalVideo),
@@ -605,7 +608,10 @@ export const connectToSocket = (server) => {
 
     // Record Vault attendance ONCE using the real fields (userKey + name)
     recordAttendanceJoin(room, socket.id, {
-      username: participantObj.userKey || participantObj.name,
+      username:
+        participantObj.accountUsername ||
+        participantObj.userKey ||
+        participantObj.name,
       displayName: participantObj.name,
       isOrganizer: participantObj.isOrganizer,
     });
@@ -631,13 +637,17 @@ export const connectToSocket = (server) => {
       const initialAudio = payload?.audio !== undefined ? payload.audio : true;
       const initialVideo = payload?.video !== undefined ? payload.video : true;
 
+      let accountUsername = null;
       if (token) {
         try {
           const dbUser = await User.findOne({ token })
             .select("username name")
             .lean();
           if (dbUser) {
-            if (dbUser.username) userKey = dbUser.username;
+            if (dbUser.username) {
+              userKey = dbUser.username;
+              accountUsername = dbUser.username;
+            }
             if ((!name || name === "Participant") && dbUser.name) {
               name = dbUser.name;
             }
@@ -734,6 +744,7 @@ export const connectToSocket = (server) => {
         await admitParticipantToRoom(socket, roomId, {
           name,
           userKey,
+          accountUsername,
           isOrganizer,
           audio: initialAudio,
           video: initialVideo,
@@ -746,6 +757,7 @@ export const connectToSocket = (server) => {
         socketId: socket.id,
         name,
         userKey,
+        accountUsername,
         audio: initialAudio,
         video: initialVideo,
         requestedAt: Date.now(),
@@ -904,7 +916,7 @@ export const connectToSocket = (server) => {
 
     socket.on(
       "host-moderate-participant",
-      ({ targetSocketId, action } = {}) => {
+      async ({ targetSocketId, action } = {}) => {
         const roomId = socketToRoom[socket.id];
         const room = rooms[roomId];
         if (!room || room.organizerSocketId !== socket.id) return;
@@ -924,10 +936,7 @@ export const connectToSocket = (server) => {
         }
 
         if (action === "end-meeting-for-all") {
-          Meeting.updateMany(
-            { meetingCode: roomId },
-            { $set: { status: "completed", isScheduled: false } },
-          ).catch(() => {});
+          await persistRoomVault(roomId, room, { markCompleted: true });
 
           io.to(roomId).emit("meeting-ended-by-host", {
             message: "The Organizer has ended the meeting for everyone.",
@@ -946,20 +955,9 @@ export const connectToSocket = (server) => {
             clearTimeout(syncTimers[roomId]);
             delete syncTimers[roomId];
           }
-
-          // 3. Inside your existing "End Meeting for All" handler before cleaning up rooms[roomId]:
-          persistRoomVault(roomId, room, { markCompleted: true });
           if (room.code?.yDoc) {
             room.code.yDoc.destroy();
           }
-
-          // Meeting.updateMany(
-          //   { meetingCode: roomId },
-          //   {
-          //     $set: { status: "completed", isScheduled: false, ...vaultUpdate },
-          //   },
-          // );
-
           delete rooms[roomId];
           return;
         }
@@ -1069,7 +1067,7 @@ export const connectToSocket = (server) => {
         room.messages.shift();
       }
       room.messages.push(msgPayload);
-      recordChatMessage(room, senderName, data);
+      recordChatMessage(room, msgPayload.sender, data);
 
       if (scope === "direct" && recipientSocketId) {
         io.to(recipientSocketId).emit(
