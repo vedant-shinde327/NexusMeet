@@ -1,0 +1,76 @@
+{
+  "executedAt": "2026-12-19T11:25:00.078Z",
+  "roomCode": "cvs-6f3f-wdb",
+  "total": 11,
+  "passed": 11,
+  "failed": 0,
+  "allPassed": true,
+  "checks": [
+    {
+      "id": "SEC-01",
+      "name": "HTTP Security Headers (Helmet)",
+      "passed": true,
+      "detail": "x-powered-by=none, x-content-type-options=nosniff"
+    },
+    {
+      "id": "SEC-02",
+      "name": "Socket Role Guard (Guest cannot emit end-meeting-for-all)",
+      "passed": true,
+      "detail": "Server ignored unauthorized host-moderate-participant event"
+    },
+    {
+      "id": "SEC-03",
+      "name": "Unauthenticated & Forged-Body Access Rejected (401)",
+      "passed": true,
+      "detail": "GET=401, PATCH=401, DELETE=401, CREATE=401"
+    },
+    {
+      "id": "SEC-04",
+      "name": "Invalid/Forged Bearer Token Rejected (401)",
+      "passed": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "SEC-05",
+      "name": "Participant Blocked from Editing Vault Notes (403)",
+      "passed": true,
+      "detail": "HTTP 403"
+    },
+    {
+      "id": "SEC-06",
+      "name": "Server-Side Stripping of Host Telemetry & Private Notes",
+      "passed": true,
+      "detail": "hostHasPrivate=true, participantStatus=200, strippedClean=true"
+    },
+    {
+      "id": "SEC-07",
+      "name": "BOLA Read Guard (Uninvited Account Blocked with 403)",
+      "passed": true,
+      "detail": "HTTP 403"
+    },
+    {
+      "id": "SEC-08",
+      "name": "BOLA Delete Isolation (Attacker Cannot Delete Host Vault)",
+      "passed": true,
+      "detail": "attackerDeletedCount=0, hostVaultAfterAttack=HTTP 200"
+    },
+    {
+      "id": "SEC-09",
+      "name": "Query-String Token Rejected (Header-Only Auth Enforced)",
+      "passed": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "id": "SEC-10",
+      "name": "History Endpoint Strips Host organizerToken (No Account Takeover)",
+      "passed": true,
+      "detail": "HTTP 200, leakedHostToken=false"
+    },
+    {
+      "id": "SEC-11",
+      "name": "Host Delete + Immediate Server-Side Logout Invalidation",
+      "passed": true,
+      "detail": "DELETE=200 (count=1), postDelGET=404, postLogoutProfile=401"
+    }
+  ]
+}

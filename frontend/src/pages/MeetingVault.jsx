@@ -1,8 +1,8 @@
 // frontend/src/pages/MeetingVault.jsx
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import axios from "axios";
-import server from "../environment";
+import api from "../utils/app.js";
+import { clearAuthSession } from "../utils/withAuth";
 import "./MeetingVault.css";
 
 const EXT_MAP = {
@@ -42,6 +42,18 @@ function safeCsvCell(val) {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+function getSafeHref(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Reject malformed or non-HTTP(S) URLs
+  }
+  return null;
+}
+
 export default function MeetingVault() {
   const { roomId } = useParams();
   const navigate = useNavigate();
@@ -64,7 +76,8 @@ export default function MeetingVault() {
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
-      navigate("/auth");
+      sessionStorage.setItem("postLoginRedirect", `/vault/${roomId}`);
+      navigate("/auth", { replace: true });
       return;
     }
 
@@ -73,12 +86,7 @@ export default function MeetingVault() {
       setLoading(true);
       setError("");
       try {
-        const res = await axios.get(
-          `${server}/api/vault/${encodeURIComponent(roomId)}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          },
-        );
+        const res = await api.get(`/api/vault/${encodeURIComponent(roomId)}`);
         if (cancelled) return;
         setData(res.data);
         setMeetingNotes(res.data.vault?.meetingNotes || "");
@@ -87,7 +95,9 @@ export default function MeetingVault() {
         if (cancelled) return;
         const status = err.response?.status;
         if (status === 401) {
-          navigate("/auth");
+          clearAuthSession();
+          sessionStorage.setItem("postLoginRedirect", `/vault/${roomId}`);
+          navigate("/auth", { replace: true });
           return;
         }
         setError(
@@ -123,24 +133,27 @@ export default function MeetingVault() {
   }, [vault.chatSnapshot, chatQuery]);
 
   const handleSaveNotes = useCallback(async () => {
-    const token = localStorage.getItem("token");
-    if (!token || !isOrganizer) return;
+    if (!localStorage.getItem("token") || !isOrganizer) return;
     setSavingNotes(true);
     setNotesStatus("");
     try {
-      await axios.patch(
-        `${server}/api/vault/${encodeURIComponent(roomId)}/notes`,
-        { meetingNotes, hostPrivateNotes },
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
+      await api.patch(`/api/vault/${encodeURIComponent(roomId)}/notes`, {
+        meetingNotes,
+        hostPrivateNotes,
+      });
       setNotesStatus("Saved to Vault");
       setTimeout(() => setNotesStatus(""), 2500);
     } catch (err) {
+      if (err.response?.status === 401) {
+        clearAuthSession();
+        navigate("/auth", { replace: true });
+        return;
+      }
       setNotesStatus(err.response?.data?.message || "Save failed");
     } finally {
       setSavingNotes(false);
     }
-  }, [roomId, isOrganizer, meetingNotes, hostPrivateNotes]);
+  }, [roomId, isOrganizer, meetingNotes, hostPrivateNotes, navigate]);
 
   const handleCopyCode = useCallback(() => {
     if (!vault.finalCode) return;
@@ -651,24 +664,31 @@ export default function MeetingVault() {
               </p>
             ) : (
               <div className="mv-links-list">
-                {vault.sharedLinks.map((item, idx) => (
-                  <div key={idx} className="mv-link-row">
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mv-link-url"
-                    >
-                      {item.url}
-                    </a>
-                    <span className="mv-link-meta">
-                      Shared by <strong>{item.sharedBy}</strong> ·{" "}
-                      {item.sharedAt
-                        ? new Date(item.sharedAt).toLocaleTimeString()
-                        : ""}
-                    </span>
-                  </div>
-                ))}
+                {vault.sharedLinks.map((item, idx) => {
+                  const safeHref = getSafeHref(item.url);
+                  return (
+                    <div key={idx} className="mv-link-row">
+                      {safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mv-link-url"
+                        >
+                          {item.url}
+                        </a>
+                      ) : (
+                        <span className="mv-link-url">{item.url}</span>
+                      )}
+                      <span className="mv-link-meta">
+                        Shared by <strong>{item.sharedBy}</strong> ·{" "}
+                        {item.sharedAt
+                          ? new Date(item.sharedAt).toLocaleTimeString()
+                          : ""}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

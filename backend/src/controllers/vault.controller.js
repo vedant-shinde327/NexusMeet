@@ -1,4 +1,4 @@
-import { User } from "../models/users.model.js";
+import mongoose from "mongoose";
 import { Meeting } from "../models/meeting.model.js";
 
 const VAULT_TTL_MS = 48 * 60 * 60 * 1000;
@@ -13,45 +13,6 @@ function isRecordExpired(doc) {
   return now - new Date(anchor).getTime() >= VAULT_TTL_MS;
 }
 
-function extractToken(req) {
-  const authHeader = req.headers.authorization || "";
-  if (authHeader.startsWith("Bearer ")) return authHeader.slice(7).trim();
-  return (
-    req.headers["x-auth-token"] || req.query.token || req.body?.token || ""
-  );
-}
-
-const authCache = new Map();
-const AUTH_CACHE_TTL_MS = 30_000;
-
-async function authenticateRequest(req) {
-  const token = extractToken(req);
-  if (!token) {
-    return { errorStatus: 401, errorMessage: "Authentication required." };
-  }
-
-  const cached = authCache.get(token);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { user: cached.user, token };
-  }
-
-  const user = await User.findOne({ token })
-    .select("_id name username tokenExpiry")
-    .lean();
-
-  if (!user || (user.tokenExpiry && new Date(user.tokenExpiry) < new Date())) {
-    authCache.delete(token);
-    return {
-      errorStatus: 401,
-      errorMessage: "Invalid or expired session. Please sign in again.",
-    };
-  }
-
-  if (authCache.size > 1000) authCache.clear();
-  authCache.set(token, { user, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
-  return { user, token };
-}
-
 function resolveUserVaultRole(meetings, user, token) {
   const normUsername = String(user.username || "")
     .trim()
@@ -60,7 +21,6 @@ function resolveUserVaultRole(meetings, user, token) {
     .trim()
     .toLowerCase();
 
-  // Pick the primary meeting record that holds the populated vault
   const primary =
     meetings.find(
       (m) =>
@@ -69,15 +29,15 @@ function resolveUserVaultRole(meetings, user, token) {
         m.vault?.chatSnapshot?.length > 0,
     ) || meetings[0];
 
+  // SECURITY: Only documents created by an organizer carry a non-empty organizerToken.
+  // Participant history rows (from add_to_activity) never have organizerToken and cannot escalate.
   const isOrganizer = meetings.some(
     (m) =>
-      (m.organizerToken && m.organizerToken === token) ||
-      (m.user_id &&
-        String(m.user_id).toLowerCase() === normUsername &&
-        m.isOrganizer !== false),
+      Boolean(m.organizerToken) &&
+      (m.organizerToken === token ||
+        (m.user_id && String(m.user_id).toLowerCase() === normUsername)),
   );
 
-  // Check if user attended via vault.attendeeUsernames OR has this meeting in their own DB history
   const attendeeSet = new Set(
     (primary?.vault?.attendeeUsernames || []).map((u) =>
       String(u).trim().toLowerCase(),
@@ -95,17 +55,15 @@ function resolveUserVaultRole(meetings, user, token) {
   return { primary, isOrganizer, isAttendee };
 }
 
-// GET /api/vault/:roomId
+// GET /api/vault/:roomId (Protected by requireAuth)
 export const getMeetingVault = async (req, res) => {
   try {
-    const auth = await authenticateRequest(req);
-    if (auth.errorStatus) {
-      return res.status(auth.errorStatus).json({ message: auth.errorMessage });
-    }
-    const { user, token } = auth;
+    const user = req.user;
+    const token = req.authToken;
     const roomId = String(req.params.roomId || "").trim();
-    if (!roomId)
+    if (!roomId) {
       return res.status(400).json({ message: "Meeting code is required." });
+    }
 
     const meetings = await Meeting.find({ meetingCode: roomId })
       .sort({ date: -1 })
@@ -135,7 +93,7 @@ export const getMeetingVault = async (req, res) => {
 
     const rawVault = primary.vault || {};
 
-    // SECURITY: Build response explicitly and STRIP host-only fields for non-organizers
+    // Explicitly whitelist response fields; strip host-only telemetry for non-organizers
     const sanitizedVault = {
       startedAt: rawVault.startedAt || primary.date,
       endedAt: rawVault.endedAt || null,
@@ -149,7 +107,6 @@ export const getMeetingVault = async (req, res) => {
       sharedLinks: rawVault.sharedLinks || [],
       chatSnapshot: rawVault.chatSnapshot || [],
       attendance: rawVault.attendance || [],
-      // Only attached for the Organizer
       ...(isOrganizer
         ? {
             integrityEvents: rawVault.integrityEvents || [],
@@ -174,14 +131,11 @@ export const getMeetingVault = async (req, res) => {
   }
 };
 
-// PATCH /api/vault/:roomId/notes (Host-Only)
+// PATCH /api/vault/:roomId/notes (Host-Only, Protected by requireAuth)
 export const updateVaultNotes = async (req, res) => {
   try {
-    const auth = await authenticateRequest(req);
-    if (auth.errorStatus) {
-      return res.status(auth.errorStatus).json({ message: auth.errorMessage });
-    }
-    const { user, token } = auth;
+    const user = req.user;
+    const token = req.authToken;
     const roomId = String(req.params.roomId || "").trim();
     const { meetingNotes, hostPrivateNotes } = req.body || {};
 
@@ -219,15 +173,10 @@ export const updateVaultNotes = async (req, res) => {
   }
 };
 
-// GET /api/vault/user/list (Lightweight summary badges for /history)
+// GET /api/vault/user/list (Protected by requireAuth)
 export const listUserVaults = async (req, res) => {
   try {
-    const auth = await authenticateRequest(req);
-    if (auth.errorStatus) {
-      return res.status(auth.errorStatus).json({ message: auth.errorMessage });
-    }
-    const { user } = auth;
-
+    const user = req.user;
     const normUsername = String(user.username || "")
       .trim()
       .toLowerCase();
@@ -241,9 +190,19 @@ export const listUserVaults = async (req, res) => {
     const docs = await Meeting.aggregate([
       {
         $match: {
-          $or: [
-            { user_id: user.username },
-            { "vault.attendeeUsernames": { $in: identityMatches } },
+          $and: [
+            {
+              $or: [
+                { user_id: user.username },
+                { "vault.attendeeUsernames": { $in: identityMatches } },
+              ],
+            },
+            {
+              $or: [
+                { expiresAt: { $exists: false } },
+                { expiresAt: { $gt: new Date() } },
+              ],
+            },
           ],
         },
       },
@@ -300,32 +259,32 @@ export const listUserVaults = async (req, res) => {
   }
 };
 
-// DELETE /api/vault/:roomId (Deletes the requesting user's DB record & detaches them from the vault)
+// DELETE /api/vault/:roomId (Protected by requireAuth)
 export const deleteMeetingHistory = async (req, res) => {
   try {
-    const auth = await authenticateRequest(req);
-    if (auth.errorStatus) {
-      return res.status(auth.errorStatus).json({ message: auth.errorMessage });
-    }
-    const { user, token } = auth;
+    const user = req.user;
+    const token = req.authToken;
     const roomId = String(req.params.roomId || "").trim();
-    const recordId = req.query.recordId ? String(req.query.recordId).trim() : null;
+    const recordId = req.query.recordId
+      ? String(req.query.recordId).trim()
+      : null;
 
     if (!roomId) {
       return res.status(400).json({ message: "Meeting code is required." });
     }
 
-    const normUsername = String(user.username || "").trim().toLowerCase();
-    const normName = String(user.name || "").trim().toLowerCase();
+    const normUsername = String(user.username || "")
+      .trim()
+      .toLowerCase();
+    const normName = String(user.name || "")
+      .trim()
+      .toLowerCase();
 
     const ownershipFilter = {
       meetingCode: roomId,
-      $or: [
-        { user_id: user.username },
-        { organizerToken: token },
-      ],
+      $or: [{ user_id: user.username }, { organizerToken: token }],
     };
-    if (recordId) {
+    if (recordId && mongoose.Types.ObjectId.isValid(recordId)) {
       ownershipFilter.$or.push({ _id: recordId, user_id: user.username });
     }
 
@@ -344,7 +303,12 @@ export const deleteMeetingHistory = async (req, res) => {
       deletedCount: deleted.deletedCount,
     });
   } catch (err) {
-    console.error("[vault.controller] deleteMeetingHistory error:", err.message);
-    return res.status(500).json({ message: "Failed to delete session record." });
+    console.error(
+      "[vault.controller] deleteMeetingHistory error:",
+      err.message,
+    );
+    return res
+      .status(500)
+      .json({ message: "Failed to delete session record." });
   }
 };

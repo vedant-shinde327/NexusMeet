@@ -4,12 +4,11 @@ import HomeIcon from "@mui/icons-material/Home";
 import LogoutIcon from "@mui/icons-material/Logout";
 import PersonIcon from "@mui/icons-material/Person";
 import VideocamIcon from "@mui/icons-material/Videocam";
-import axios from "axios";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import api from "../utils/app.js";
 import AuthContext from "../contexts/AuthContext";
-import server from "../environment";
-import withAuth, { clearAuthSession } from "../utils/withAuth";
+import withAuth from "../utils/withAuth";
 import "./Home.css";
 
 const RETENTION_MS = 48 * 60 * 60 * 1000;
@@ -36,7 +35,8 @@ function formatRemaining(expiryMs, nowMs) {
 }
 
 function HistoryContent() {
-  const { getHistoryOfUser, setUserData } = useContext(AuthContext);
+  const { getHistoryOfUser, handleLogout: logoutFromContext } =
+    useContext(AuthContext);
 
   const [meetings, setMeetings] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -80,10 +80,13 @@ function HistoryContent() {
     fetchHistory();
   }, [getHistoryOfUser]);
 
-  const handleLogout = () => {
-    clearAuthSession();
-    if (setUserData) setUserData(null);
-    navigate("/auth");
+  const handleLogout = async () => {
+    try {
+      localStorage.removeItem("nexus_scheduled_meetings_v2");
+    } catch {
+      // Ignore storage error
+    }
+    await logoutFromContext();
   };
 
   const getRoomCode = (entry) => {
@@ -128,8 +131,7 @@ function HistoryContent() {
 
   const handleDeleteRecord = async (entry, rowId) => {
     const code = getRoomCode(entry);
-    const token = localStorage.getItem("token");
-    if (!code || code === "unknown" || !token) return;
+    if (!code || code === "unknown" || !localStorage.getItem("token")) return;
 
     setDeletingId(rowId);
     setError("");
@@ -137,12 +139,7 @@ function HistoryContent() {
       const query = entry._id
         ? `?recordId=${encodeURIComponent(entry._id)}`
         : "";
-      await axios.delete(
-        `${server}/api/vault/${encodeURIComponent(code)}${query}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
+      await api.delete(`/api/vault/${encodeURIComponent(code)}${query}`);
 
       // Remove all rows for this meetingCode from local UI state immediately
       setMeetings((prev) => prev.filter((m) => getRoomCode(m) !== code));
@@ -171,12 +168,12 @@ function HistoryContent() {
       const itemScore =
         (item.status === "completed" ? 4 : 0) +
         (item.vault?.endedAt ? 2 : 0) +
-        (item.organizerToken ? 1 : 0);
+        (item.vault?.durationSec ? 1 : 0);
 
       const existingScore = existing
         ? (existing.status === "completed" ? 4 : 0) +
           (existing.vault?.endedAt ? 2 : 0) +
-          (existing.organizerToken ? 1 : 0)
+          (existing.vault?.durationSec ? 1 : 0)
         : -1;
 
       if (!existing || itemScore > existingScore) {

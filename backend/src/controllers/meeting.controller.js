@@ -1,6 +1,5 @@
 import crypto from "crypto";
-import {Meeting} from "../models/meeting.model.js";
-import { User } from "../models/users.model.js";
+import { Meeting } from "../models/meeting.model.js";
 
 const generateMeetCode = () => {
   const chars = "abcdefghjkmnpqrstuvwxyz23456789";
@@ -11,72 +10,18 @@ const generateMeetCode = () => {
   return `${seg(3)}-${seg(4)}-${seg(3)}`;
 };
 
-const resolveAuthenticatedUser = async (token) => {
-  if (!token || typeof token !== "string" || !token.trim()) {
-    return null;
-  }
-
-  const cleanToken = token.trim();
-
-  try {
-    const dbUser = await User.findOne({ token: cleanToken })
-      .select("name username")
-      .lean();
-
-    if (dbUser && dbUser.username) {
-      return {
-        userId: dbUser.username,
-        token: cleanToken,
-        name: dbUser.name || dbUser.username,
-      };
-    }
-  } catch (e) {
-    console.error("User lookup error:", e);
-  }
-
-  const parts = cleanToken.split(".");
-  if (parts.length === 3) {
-    try {
-      const payload = JSON.parse(
-        Buffer.from(parts[1], "base64").toString("utf8"),
-      );
-      const jwtUser =
-        payload.username || payload.email || payload.id || payload._id;
-      if (jwtUser) {
-        return {
-          userId: String(jwtUser),
-          token: cleanToken,
-          name: payload.name || String(jwtUser),
-        };
-      }
-    } catch {
-      // Ignore non-JWT token
-    }
-  }
-
-  return {
-    userId: `token:${cleanToken}`,
-    token: cleanToken,
-    name: "Organizer",
-  };
-};
-
-// POST /api/meeting/create
+// POST /api/meeting/create (Protected by requireAuth)
 export const createMeeting = async (req, res) => {
   try {
+    const authUser = req.user;
+    const authToken = req.authToken;
     const {
-      token,
       organizerName: reqOrganizerName,
       title,
       scheduledAt,
       isScheduled,
       waitingRoomEnabled,
     } = req.body || {};
-
-    const authUser = await resolveAuthenticatedUser(token);
-    if (!authUser) {
-      return res.status(401).json({ message: "Authentication token required" });
-    }
 
     let meetingCode = generateMeetCode();
     let exists = await Meeting.exists({ meetingCode });
@@ -91,18 +36,25 @@ export const createMeeting = async (req, res) => {
       : parsedSchedule;
 
     const scheduledFlag = Boolean(isScheduled);
+    const cleanOrganizerName = String(
+      reqOrganizerName || authUser.name || authUser.username,
+    )
+      .trim()
+      .slice(0, 80);
+    const cleanTitle = String(title || "NexusMeet Session")
+      .trim()
+      .slice(0, 120);
 
     const newMeeting = await Meeting.create({
-      user_id: authUser.userId,
-      organizerToken: authUser.token,
-      organizerName: reqOrganizerName || authUser.name,
+      user_id: authUser.username,
+      organizerToken: authToken,
+      organizerName: cleanOrganizerName || "Organizer",
       meetingCode,
-      title: (title || "NexusMeet Session").trim(),
+      title: cleanTitle || "NexusMeet Session",
       scheduledAt: validSchedule,
       isScheduled: scheduledFlag,
       waitingRoomEnabled:
         waitingRoomEnabled !== undefined ? Boolean(waitingRoomEnabled) : true,
-      // Only scheduled meetings get status "upcoming"
       status: scheduledFlag ? "upcoming" : "live",
     });
 
@@ -118,66 +70,60 @@ export const createMeeting = async (req, res) => {
       organizerUsername: newMeeting.user_id,
     });
   } catch (error) {
-    console.error("Error creating meeting:", error);
-    return res.status(500).json({ message: "Failed to create meeting" });
+    console.error("[meeting.controller] createMeeting error:", error.message);
+    return res.status(500).json({ message: "Failed to create meeting." });
   }
 };
 
-// GET /api/meeting/scheduled?token=...
+// GET /api/meeting/scheduled (Protected by requireAuth)
 export const getUpcomingMeetings = async (req, res) => {
   try {
-    const { token } = req.query;
-    const authUser = await resolveAuthenticatedUser(token);
-
-    if (!authUser) {
-      return res.status(200).json([]);
-    }
-
+    const authUser = req.user;
+    const authToken = req.authToken;
     const cutoff = new Date(Date.now() - 6 * 60 * 60 * 1000);
 
-    // Strictly return ONLY scheduled meetings with status === "upcoming"
-    // created by this specific user (ignores all participant history logs)
     const meetings = await Meeting.find({
       $and: [
         {
-          $or: [
-            { user_id: authUser.userId },
-            { organizerToken: authUser.token },
-          ],
+          $or: [{ user_id: authUser.username }, { organizerToken: authToken }],
         },
         { isScheduled: true },
         { status: "upcoming" },
         { scheduledAt: { $gte: cutoff } },
       ],
     })
+      .select(
+        "meetingCode title scheduledAt isScheduled waitingRoomEnabled status organizerName",
+      )
       .sort({ scheduledAt: 1 })
       .limit(30)
       .lean();
 
     return res.status(200).json(meetings);
   } catch (error) {
-    console.error("Error fetching scheduled meetings:", error);
-    return res.status(500).json({ message: "Failed to fetch schedule" });
+    console.error(
+      "[meeting.controller] getUpcomingMeetings error:",
+      error.message,
+    );
+    return res.status(500).json({ message: "Failed to fetch schedule." });
   }
 };
 
-// POST /api/meeting/complete/:code
+// POST /api/meeting/complete/:code (Protected by requireAuth)
 export const completeMeeting = async (req, res) => {
   try {
-    const { code } = req.params;
-    const token = req.body?.token || req.query?.token;
-    const authUser = await resolveAuthenticatedUser(token);
-
-    if (!authUser) {
-      return res.status(401).json({ message: "Unauthorized" });
+    const cleanCode = String(req.params.code || "").trim();
+    if (!cleanCode) {
+      return res.status(400).json({ message: "Invalid meeting code." });
     }
 
-    // Use updateMany so even if duplicate documents exist for this code,
-    // all scheduled entries owned by this organizer are marked completed
-    await Meeting.updateMany(
+    const result = await Meeting.updateMany(
       {
-        meetingCode: code,
-        $or: [{ user_id: authUser.userId }, { organizerToken: authUser.token }],
+        meetingCode: cleanCode,
+        $or: [
+          { user_id: req.user.username },
+          { organizerToken: req.authToken },
+        ],
       },
       {
         $set: {
@@ -187,13 +133,20 @@ export const completeMeeting = async (req, res) => {
       },
     );
 
-    return res.status(200).json({ message: "Meeting marked as completed" });
+    if (result.matchedCount === 0) {
+      return res
+        .status(404)
+        .json({ message: "Meeting not found or not owned by you." });
+    }
+
+    return res.status(200).json({ message: "Meeting marked as completed." });
   } catch (error) {
-    return res.status(500).json({ message: "Failed to complete meeting" });
+    console.error("[meeting.controller] completeMeeting error:", error.message);
+    return res.status(500).json({ message: "Failed to complete meeting." });
   }
 };
 
-// GET /api/meeting/details/:code
+// GET /api/meeting/details/:code (Public — Pre-Join Lobby check)
 export const getMeetingDetails = async (req, res) => {
   try {
     const cleanCode = String(req.params.code || "").trim();
@@ -201,7 +154,6 @@ export const getMeetingDetails = async (req, res) => {
       return res.status(400).json({ message: "Invalid meeting link." });
     }
 
-    // Single DB round-trip for both completed check and active details
     const docs = await Meeting.find({ meetingCode: cleanCode })
       .select(
         "meetingCode title organizerName scheduledAt isScheduled waitingRoomEnabled status expiresAt",
@@ -238,26 +190,26 @@ export const getMeetingDetails = async (req, res) => {
       organizerName: meeting.organizerName || "Organizer",
     });
   } catch (err) {
-    console.error("getMeetingDetails error:", err);
+    console.error("[meeting.controller] getMeetingDetails error:", err.message);
     return res.status(500).json({ message: "Failed to check meeting link." });
   }
 };
 
-// DELETE /api/meeting/:code?token=...
+// DELETE /api/meeting/:code (Protected by requireAuth)
 export const deleteScheduledMeeting = async (req, res) => {
   try {
-    const { code } = req.params;
-    const { token } = req.query;
-    const authUser = await resolveAuthenticatedUser(token);
-
-    if (!authUser) {
-      return res.status(401).json({ message: "Unauthorized" });
+    const cleanCode = String(req.params.code || "").trim();
+    if (!cleanCode) {
+      return res.status(400).json({ message: "Invalid meeting code." });
     }
 
-    await Meeting.updateMany(
+    const result = await Meeting.updateMany(
       {
-        meetingCode: code,
-        $or: [{ user_id: authUser.userId }, { organizerToken: authUser.token }],
+        meetingCode: cleanCode,
+        $or: [
+          { user_id: req.user.username },
+          { organizerToken: req.authToken },
+        ],
       },
       {
         $set: {
@@ -267,8 +219,18 @@ export const deleteScheduledMeeting = async (req, res) => {
       },
     );
 
-    return res.status(200).json({ message: "Scheduled meeting removed" });
+    if (result.matchedCount === 0) {
+      return res
+        .status(404)
+        .json({ message: "Scheduled meeting not found or not owned by you." });
+    }
+
+    return res.status(200).json({ message: "Scheduled meeting removed." });
   } catch (error) {
-    return res.status(500).json({ message: "Failed to delete meeting" });
+    console.error(
+      "[meeting.controller] deleteScheduledMeeting error:",
+      error.message,
+    );
+    return res.status(500).json({ message: "Failed to delete meeting." });
   }
 };

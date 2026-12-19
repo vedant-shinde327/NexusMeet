@@ -1,5 +1,3 @@
-// backend/src/controllers/code.controller.js
-import { User } from "../models/users.model.js";
 import { Meeting } from "../models/meeting.model.js";
 import {
   executeSandboxedCode,
@@ -9,35 +7,39 @@ import { checkRoomCodeAccess } from "./socketManagers.js";
 
 const COOLDOWN_MS = 3000;
 const MAX_CODE_LENGTH = 65536;
+const MAX_STDIN_LENGTH = 16384;
+const MAX_COOLDOWN_ENTRIES = 2000;
 const lastRunByUser = new Map();
 
 export const runCode = async (req, res) => {
   try {
-    const { token, roomId, socketId, language, code, stdin = "" } = req.body;
+    const user = req.user;
+    const token = req.authToken;
+    const { roomId, socketId, language, code, stdin = "" } = req.body || {};
 
-    if (!token) {
-      return res
-        .status(401)
-        .json({ message: "Authentication token required." });
-    }
-    const user = await User.findOne({ token }).lean();
-    if (
-      !user ||
-      (user.tokenExpiry && new Date(user.tokenExpiry) < new Date())
-    ) {
-      return res.status(401).json({ message: "Invalid or expired session." });
-    }
-
-    // Verify Host status (in-memory Socket room first, MongoDB Meeting fallback)
+    // Verify Host status (in-memory Socket room first, strict organizer DB record fallback)
     if (roomId) {
-      let { allowed } = checkRoomCodeAccess(roomId, user, socketId);
+      const cleanRoomId = String(roomId).trim();
+      let { allowed } = checkRoomCodeAccess(
+        cleanRoomId,
+        { ...user, token },
+        socketId,
+      );
 
       if (!allowed) {
-        const meeting = await Meeting.findOne({ meetingCode: roomId }).lean();
+        // Strictly check organizer records (non-empty organizerToken) so participant
+        // history rows created via add_to_activity can never escalate to Host
+        const orgMeeting = await Meeting.findOne({
+          meetingCode: cleanRoomId,
+          organizerToken: { $nin: [null, ""] },
+        })
+          .select("organizerToken user_id")
+          .lean();
+
         if (
-          meeting &&
-          (meeting.organizerToken === token ||
-            meeting.user_id === user.username)
+          orgMeeting &&
+          (orgMeeting.organizerToken === token ||
+            orgMeeting.user_id === user.username)
         ) {
           allowed = true;
         }
@@ -64,6 +66,15 @@ export const runCode = async (req, res) => {
         .json({ message: "Code exceeds maximum size limit (64 KB)." });
     }
 
+    const safeStdin = typeof stdin === "string" ? stdin : "";
+    if (safeStdin.length > MAX_STDIN_LENGTH) {
+      return res
+        .status(413)
+        .json({
+          message: "Standard input exceeds maximum size limit (16 KB).",
+        });
+    }
+
     const now = Date.now();
     const prevRun = lastRunByUser.get(user.username) || 0;
     if (now - prevRun < COOLDOWN_MS) {
@@ -72,9 +83,20 @@ export const runCode = async (req, res) => {
         .status(429)
         .json({ message: `Please wait ${waitSec}s before running again.` });
     }
+
+    if (lastRunByUser.size >= MAX_COOLDOWN_ENTRIES) {
+      for (const [k, ts] of lastRunByUser.entries()) {
+        if (now - ts >= COOLDOWN_MS) lastRunByUser.delete(k);
+      }
+      if (lastRunByUser.size >= MAX_COOLDOWN_ENTRIES) lastRunByUser.clear();
+    }
     lastRunByUser.set(user.username, now);
 
-    const result = await executeSandboxedCode({ language, code, stdin });
+    const result = await executeSandboxedCode({
+      language,
+      code,
+      stdin: safeStdin,
+    });
     return res.status(200).json({
       ...result,
       executedBy: user.name || user.username,
@@ -84,6 +106,6 @@ export const runCode = async (req, res) => {
     console.error("[code.controller] runCode error:", err.message);
     return res
       .status(502)
-      .json({ message: err.message || "Code execution failed." });
+      .json({ message: "Code execution service failed. Please try again." });
   }
 };

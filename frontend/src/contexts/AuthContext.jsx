@@ -1,18 +1,14 @@
-import axios, { HttpStatusCode } from "axios";
+import { HttpStatusCode } from "axios";
 import { createContext, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import server from "../environment.js";
 import {
   setAuthSession,
   clearAuthSession,
   isSessionValid,
-} from "../utils/withAuth";
+} from "../utils/withAuth.jsx";
+import api from "../utils/app.js";
 
 const AuthContext = createContext({});
-
-const client = axios.create({
-  baseURL: `${server}/api/auth`,
-});
 
 export const AuthProvider = ({ children }) => {
   const [userData, setUserData] = useState(null);
@@ -21,10 +17,7 @@ export const AuthProvider = ({ children }) => {
   const getUserProfile = useCallback(async () => {
     try {
       if (!isSessionValid()) return null;
-      const token = localStorage.getItem("token");
-      const response = await client.get("/get_user_profile", {
-        params: { token },
-      });
+      const response = await api.get("/api/auth/get_user_profile");
       return response.data;
     } catch (e) {
       if (e.response?.status === 401 || e.response?.status === 404) {
@@ -36,16 +29,19 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const updateUserProfile = useCallback(async (updatedData) => {
-    const token = localStorage.getItem("token");
-    const response = await client.put("/update_user_profile", {
-      token,
-      ...updatedData,
-    });
+    const { token: _ignored, ...payload } = updatedData || {};
+    const response = await api.put("/api/auth/update_user_profile", payload);
+    if (response.data?.user) {
+      if (response.data.user.name) {
+        localStorage.setItem("userName", response.data.user.name);
+      }
+      setUserData(response.data.user);
+    }
     return response.data;
   }, []);
 
   const handleRegister = useCallback(async (name, username, password) => {
-    const request = await client.post("/register", {
+    const request = await api.post("/api/auth/register", {
       name,
       username,
       password,
@@ -67,7 +63,7 @@ export const AuthProvider = ({ children }) => {
 
   const handleLogin = useCallback(
     async (username, password) => {
-      const request = await client.post("/login", {
+      const request = await api.post("/api/auth/login", {
         username,
         password,
       });
@@ -97,7 +93,7 @@ export const AuthProvider = ({ children }) => {
   const handleGoogleLogin = useCallback(
     async (credential) => {
       try {
-        const request = await client.post("/google-login", {
+        const request = await api.post("/api/auth/google-login", {
           token: credential,
         });
 
@@ -127,32 +123,48 @@ export const AuthProvider = ({ children }) => {
     [consumePostLoginRedirect, getUserProfile, navigate],
   );
 
+  const handleLogout = useCallback(async () => {
+    try {
+      if (localStorage.getItem("token")) {
+        await api.post("/api/auth/logout");
+      }
+    } catch {
+      // Proceed with local cleanup even if backend is unreachable
+    } finally {
+      clearAuthSession();
+      setUserData(null);
+      navigate("/auth", { replace: true });
+    }
+  }, [navigate]);
+
   const getHistoryOfUser = useCallback(async () => {
-    const request = await client.get("/get_all_activity", {
-      params: {
-        token: localStorage.getItem("token"),
-      },
-    });
+    const request = await api.get("/api/auth/get_all_activity");
     return request.data;
   }, []);
 
   const addToUserHistory = useCallback(async (meetingCode) => {
-    const request = await client.post("/add_to_activity", {
-      token: localStorage.getItem("token"),
+    const request = await api.post("/api/auth/add_to_activity", {
       meeting_code: meetingCode,
     });
     return request.data;
   }, []);
 
-  const changeUserPassword = useCallback(async (currentPassword, newPassword) => {
-    const token = localStorage.getItem("token");
-    const response = await client.put("/change_password", {
-      token,
-      currentPassword,
-      newPassword,
-    });
-    return response.data;
-  }, []);
+  const changeUserPassword = useCallback(
+    async (currentPassword, newPassword) => {
+      const response = await api.put("/api/auth/change_password", {
+        currentPassword,
+        newPassword,
+      });
+      if (response.data?.token) {
+        setAuthSession(
+          response.data.token,
+          localStorage.getItem("userName") || undefined,
+        );
+      }
+      return response.data;
+    },
+    [],
+  );
 
   const data = useMemo(
     () => ({
@@ -163,6 +175,7 @@ export const AuthProvider = ({ children }) => {
       handleRegister,
       handleLogin,
       handleGoogleLogin,
+      handleLogout,
       getUserProfile,
       updateUserProfile,
       changeUserPassword,
@@ -174,6 +187,7 @@ export const AuthProvider = ({ children }) => {
       handleRegister,
       handleLogin,
       handleGoogleLogin,
+      handleLogout,
       getUserProfile,
       updateUserProfile,
       changeUserPassword,

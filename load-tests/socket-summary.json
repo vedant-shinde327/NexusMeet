@@ -1,0 +1,29 @@
+{
+  "roomCode": "mdn-9mng-xxn",
+  "durationSec": 14.13,
+  "totalAdmitted": 50,
+  "targetCapacity": 50,
+  "cap51Rejected": true,
+  "joinLatencyMs": {
+    "p50": 72.85,
+    "p95": 471.35,
+    "max": 1028.32
+  },
+  "chatBroadcast": {
+    "sent": 15,
+    "delivered": 735,
+    "expectedMin": 735,
+    "p50Ms": 9,
+    "p95Ms": 62,
+    "maxMs": 65
+  },
+  "mediaBroadcastDeliveries": 980,
+  "endMeetingReceived": 50,
+  "unexpectedDisconnects": 0,
+  "vaultVerification": {
+    "httpStatus": 401,
+    "savedAttendees": 0,
+    "savedChats": 0
+  },
+  "passed": false
+}

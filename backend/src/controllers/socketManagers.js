@@ -1,24 +1,58 @@
 import { AccessToken } from "livekit-server-sdk";
 import { Server } from "socket.io";
 import * as Y from "yjs";
+import { verifySessionToken } from "../middleware/requireAuth.js";
 import { Meeting } from "../models/meeting.model.js";
-import { User } from "../models/users.model.js";
+import { createSocketRateLimiter } from "../utils/socketRateLimiter.js";
+
+const socketLimiter = createSocketRateLimiter();
 
 const MAX_PARTICIPANTS_PER_ROOM = 50;
 const MAX_CHAT_HISTORY = 500;
 const EARLY_JOIN_WINDOW_MS = 5 * 60 * 1000;
+const EMPTY_ROOM_GRACE_MS = 2 * 60 * 1000;
 
-const ALLOWED_ORIGINS = [
-  "https://nexusmeetfrontend-wyus.onrender.com",
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:4173",
-];
+const PROD_ORIGINS = (
+  process.env.FRONTEND_URL || "https://nexusmeetfrontend-wyus.onrender.com"
+)
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const DEV_ORIGINS =
+  process.env.NODE_ENV === "production"
+    ? []
+    : [
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:4173",
+      ];
+
+const ALLOWED_ORIGINS = [...new Set([...PROD_ORIGINS, ...DEV_ORIGINS])];
+
+const MAX_CHAT_LEN = 2000;
+const MAX_YJS_UPDATE_BYTES = 64 * 1024;
+const MAX_YJS_DOC_CHARS = 150_000;
+const MAX_AWARENESS_BYTES = 16 * 1024;
+const ALLOWED_INTEGRITY_TYPES = new Set([
+  "tab_hidden",
+  "window_blur",
+  "large_paste",
+]);
 
 const rooms = {};
 const roomLoadPromises = {};
 const socketToRoom = {};
 const syncTimers = {};
+
+const emptyRoomTimers = {};
+
+const cancelEmptyRoomTimer = (roomId) => {
+  if (emptyRoomTimers[roomId]) {
+    clearTimeout(emptyRoomTimers[roomId]);
+    delete emptyRoomTimers[roomId];
+  }
+};
 
 const STARTER_SNIPPETS = {
   javascript: `// NexusMeet Collaborative Code Arena (JavaScript)\nfunction solve(input) {\n  console.log("Hello from NexusMeet!", input);\n}\n\nsolve("Ready to code");\n`,
@@ -275,12 +309,18 @@ async function persistRoomVault(roomId, room, { markCompleted = false } = {}) {
     updateSet.isScheduled = false;
   }
   try {
-    const res = await Meeting.updateMany({ meetingCode: roomId }, { $set: updateSet });
+    const res = await Meeting.updateMany(
+      { meetingCode: roomId },
+      { $set: updateSet },
+    );
     console.log(
-      `[persistRoomVault] room=${roomId} matched=${res.matchedCount} attendees=${attendance.length} codeUsed=${Boolean(updateSet["vault.codeUsed"])}`
+      `[persistRoomVault] room=${roomId} matched=${res.matchedCount} attendees=${attendance.length} codeUsed=${Boolean(updateSet["vault.codeUsed"])}`,
     );
   } catch (err) {
-    console.error(`[persistRoomVault] DB write failed for ${roomId}:`, err.message);
+    console.error(
+      `[persistRoomVault] DB write failed for ${roomId}:`,
+      err.message,
+    );
   }
 }
 
@@ -445,6 +485,7 @@ const ensureRoomLoaded = async (roomId) => {
         organizerKey: dbMeeting?.user_id || null,
         organizerToken: dbMeeting?.organizerToken || null,
         organizerName: dbMeeting?.organizerName || "Organizer",
+        admittedKeys: new Set(),
         permissions: {
           allowMic: true,
           allowCam: true,
@@ -513,6 +554,7 @@ export const connectToSocket = (server) => {
   const admitParticipantToRoom = async (socket, roomId, userMeta) => {
     const room = rooms[roomId];
     if (!room || !socket.connected) return;
+    cancelEmptyRoomTimer(roomId);
 
     const activeCount = Object.keys(room.participants).length;
     if (activeCount >= MAX_PARTICIPANTS_PER_ROOM && !userMeta.isOrganizer) {
@@ -555,6 +597,10 @@ export const connectToSocket = (server) => {
     room.participants[socket.id] = participantObj;
     if (isOrganizer) {
       room.organizerSocketId = socket.id;
+    }
+
+    if (userKey) {
+      room.admittedKeys.add(String(userKey).trim().toLowerCase());
     }
 
     const participantList = Object.values(room.participants);
@@ -624,6 +670,8 @@ export const connectToSocket = (server) => {
 
   io.on("connection", (socket) => {
     socket.on("request-join-call", async (payload) => {
+      if (!socketLimiter.allow(socket, "join", { limit: 6, windowMs: 30_000 }))
+        return;
       if (!payload) return;
       const rawPath = typeof payload === "string" ? payload : payload?.path;
       const roomId = getRoomPath(rawPath);
@@ -640,20 +688,18 @@ export const connectToSocket = (server) => {
       let accountUsername = null;
       if (token) {
         try {
-          const dbUser = await User.findOne({ token })
-            .select("username name")
-            .lean();
-          if (dbUser) {
-            if (dbUser.username) {
-              userKey = dbUser.username;
-              accountUsername = dbUser.username;
+          const auth = await verifySessionToken(token);
+          if (!auth.errorStatus && auth.user) {
+            if (auth.user.username) {
+              userKey = auth.user.username;
+              accountUsername = auth.user.username;
             }
-            if ((!name || name === "Participant") && dbUser.name) {
-              name = dbUser.name;
+            if ((!name || name === "Participant") && auth.user.name) {
+              name = auth.user.name;
             }
           }
         } catch (err) {
-          console.error("Token lookup error in socket:", err);
+          console.error("Token lookup error in socket:", err.message);
         }
       }
 
@@ -740,40 +786,56 @@ export const connectToSocket = (server) => {
         }
       }
 
-      if (isOrganizer || !room.permissions.waitingRoomEnabled) {
-        await admitParticipantToRoom(socket, roomId, {
+      const alreadyAdmitted = Boolean(
+        userKey && room.admittedKeys?.has(String(userKey).trim().toLowerCase()),
+      );
+
+      if (
+        isOrganizer ||
+        !room.permissions.waitingRoomEnabled ||
+        alreadyAdmitted
+      ) {
+        if (
+          isOrganizer ||
+          !room.permissions.waitingRoomEnabled ||
+          alreadyAdmitted
+        ) {
+          await admitParticipantToRoom(socket, roomId, {
+            name,
+            userKey,
+            accountUsername,
+            isOrganizer,
+            audio: initialAudio,
+            video: initialVideo,
+            reclaimedOrganizer,
+          });
+          return;
+        }
+
+        cancelEmptyRoomTimer(roomId);
+
+        room.waitingList[socket.id] = {
+          socketId: socket.id,
           name,
           userKey,
           accountUsername,
-          isOrganizer,
           audio: initialAudio,
           video: initialVideo,
-          reclaimedOrganizer,
+          requestedAt: Date.now(),
+        };
+
+        socket.emit("waiting-for-host", {
+          title: room.title,
+          message: "Waiting for the Organizer to admit you...",
         });
-        return;
-      }
 
-      room.waitingList[socket.id] = {
-        socketId: socket.id,
-        name,
-        userKey,
-        accountUsername,
-        audio: initialAudio,
-        video: initialVideo,
-        requestedAt: Date.now(),
-      };
-
-      socket.emit("waiting-for-host", {
-        title: room.title,
-        message: "Waiting for the Organizer to admit you...",
-      });
-
-      if (room.organizerSocketId) {
-        io.to(room.organizerSocketId).emit("waiting-room-notification", {
-          socketId: socket.id,
-          name,
-          waitingList: Object.values(room.waitingList),
-        });
+        if (room.organizerSocketId) {
+          io.to(room.organizerSocketId).emit("waiting-room-notification", {
+            socketId: socket.id,
+            name,
+            waitingList: Object.values(room.waitingList),
+          });
+        }
       }
     });
 
@@ -825,6 +887,12 @@ export const connectToSocket = (server) => {
     });
 
     socket.on("signal", (toId, message) => {
+      if (
+        !socketLimiter.allow(socket, "signal", { limit: 60, windowMs: 10_000 })
+      )
+        return;
+      const myRoom = socketToRoom[socket.id];
+      if (!myRoom || !toId || socketToRoom[toId] !== myRoom) return;
       io.to(toId).emit("signal", socket.id, message);
     });
 
@@ -832,6 +900,10 @@ export const connectToSocket = (server) => {
     socket.on("media-state-change", ({ audio, video, screen } = {}) => {
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
+      if (
+        !socketLimiter.allow(socket, "media", { limit: 25, windowMs: 10_000 })
+      )
+        return;
       if (!room || !room.participants[socket.id]) return;
 
       const participant = room.participants[socket.id];
@@ -951,6 +1023,11 @@ export const connectToSocket = (server) => {
             });
             delete socketToRoom[sid];
           });
+          cancelEmptyRoomTimer(roomId);
+          if (syncTimers[roomId]) {
+            clearTimeout(syncTimers[roomId]);
+            delete syncTimers[roomId];
+          }
           if (syncTimers[roomId]) {
             clearTimeout(syncTimers[roomId]);
             delete syncTimers[roomId];
@@ -1006,6 +1083,12 @@ export const connectToSocket = (server) => {
           delete socketToRoom[targetSocketId];
           io.sockets.sockets.get(targetSocketId)?.leave(roomId);
 
+          if (target.userKey) {
+            room.admittedKeys?.delete(
+              String(target.userKey).trim().toLowerCase(),
+            );
+          }
+
           io.to(targetSocketId).emit("kicked-from-room", {
             message: "You have been removed from the meeting by the Organizer.",
           });
@@ -1015,9 +1098,16 @@ export const connectToSocket = (server) => {
     );
 
     socket.on("chat-message", (data, senderName, options = {}) => {
+      if (!socketLimiter.allow(socket, "chat", { limit: 12, windowMs: 10_000 }))
+        return;
       const roomId = socketToRoom[socket.id];
       const room = rooms[roomId];
       if (!room || !room.participants[socket.id]) return;
+
+      const cleanData = String(data ?? "")
+        .trim()
+        .slice(0, MAX_CHAT_LEN);
+      if (!cleanData) return;
 
       const sender = room.participants[socket.id];
       const isHost = sender.isOrganizer;
@@ -1041,7 +1131,11 @@ export const connectToSocket = (server) => {
         recipientSocketId = room.organizerSocketId;
         recipientName =
           room.participants[room.organizerSocketId]?.name || "Organizer";
-      } else if (requestedToSocketId && requestedToSocketId !== "everyone") {
+      } else if (
+        requestedToSocketId &&
+        requestedToSocketId !== "everyone" &&
+        room.participants[requestedToSocketId]
+      ) {
         scope = "direct";
         recipientSocketId = requestedToSocketId;
         recipientName =
@@ -1053,7 +1147,7 @@ export const connectToSocket = (server) => {
         sender: sender.name || senderName || "Participant",
         senderSocketId: socket.id,
         isOrganizer: isHost,
-        data,
+        data: cleanData,
         scope,
         toSocketId: recipientSocketId,
         toName: recipientName,
@@ -1067,12 +1161,12 @@ export const connectToSocket = (server) => {
         room.messages.shift();
       }
       room.messages.push(msgPayload);
-      recordChatMessage(room, msgPayload.sender, data);
+      recordChatMessage(room, msgPayload.sender, cleanData);
 
       if (scope === "direct" && recipientSocketId) {
         io.to(recipientSocketId).emit(
           "chat-message",
-          data,
+          cleanData,
           msgPayload.sender,
           socket.id,
           msgPayload,
@@ -1080,7 +1174,7 @@ export const connectToSocket = (server) => {
         if (recipientSocketId !== socket.id) {
           io.to(socket.id).emit(
             "chat-message",
-            data,
+            cleanData,
             msgPayload.sender,
             socket.id,
             msgPayload,
@@ -1089,7 +1183,7 @@ export const connectToSocket = (server) => {
       } else {
         io.to(roomId).emit(
           "chat-message",
-          data,
+          cleanData,
           msgPayload.sender,
           socket.id,
           msgPayload,
@@ -1098,6 +1192,9 @@ export const connectToSocket = (server) => {
     });
 
     socket.on("disconnect", () => {
+      // Always clean up per-socket rate-limiter state before any early return
+      socketLimiter.cleanup(socket.id);
+
       const roomId = socketToRoom[socket.id];
       delete socketToRoom[socket.id];
       if (!roomId || !rooms[roomId]) return;
@@ -1127,23 +1224,46 @@ export const connectToSocket = (server) => {
       }
 
       recordAttendanceLeave(room, socket.id);
-      if (Object.keys(room.participants || {}).length === 0) {
-        persistRoomVault(roomId, room, { markCompleted: false });
-      }
 
-      if (
+      const isRoomEmpty =
         Object.keys(room.participants).length === 0 &&
-        Object.keys(room.waitingList).length === 0
-      ) {
-        if (syncTimers[roomId]) {
-          clearTimeout(syncTimers[roomId]);
-          delete syncTimers[roomId];
-        }
-        delete rooms[roomId];
-        Meeting.updateMany(
-          { meetingCode: roomId },
-          { $set: { status: "completed", isScheduled: false } },
-        ).catch(() => {});
+        Object.keys(room.waitingList).length === 0;
+
+      if (isRoomEmpty) {
+        // Save a non-finalized backup immediately without locking the room
+        persistRoomVault(roomId, room, { markCompleted: false });
+
+        // Delay room destruction & completion so refreshes/reconnections don't kill the call
+        cancelEmptyRoomTimer(roomId);
+        emptyRoomTimers[roomId] = setTimeout(() => {
+          delete emptyRoomTimers[roomId];
+          const currentRoom = rooms[roomId];
+          if (!currentRoom) return;
+
+          const stillEmpty =
+            Object.keys(currentRoom.participants).length === 0 &&
+            Object.keys(currentRoom.waitingList).length === 0;
+          if (!stillEmpty) return;
+
+          if (syncTimers[roomId]) {
+            clearTimeout(syncTimers[roomId]);
+            delete syncTimers[roomId];
+          }
+          delete rooms[roomId];
+
+          const isFutureScheduled =
+            Boolean(currentRoom.isScheduled) &&
+            currentRoom.scheduledAt &&
+            Date.now() < new Date(currentRoom.scheduledAt).getTime();
+
+          persistRoomVault(roomId, currentRoom, {
+            markCompleted: !isFutureScheduled,
+          }).finally(() => {
+            if (currentRoom.code?.yDoc) {
+              currentRoom.code.yDoc.destroy();
+            }
+          });
+        }, EMPTY_ROOM_GRACE_MS);
       } else if (wasOrganizer) {
         scheduleRoomSync(io, roomId);
       } else if (wasWaiting) {
@@ -1153,37 +1273,44 @@ export const connectToSocket = (server) => {
 
     // HOST-ONLY: Open or close Code Arena for the whole room
     socket.on("code:toggle-mode", ({ roomId, isOpen }) => {
-  const room = rooms[roomId];
-  if (!room) {
-    console.warn(`[code:toggle-mode] BLOCKED: room "${roomId}" not found. Active rooms:`, Object.keys(rooms));
-    return;
-  }
-  const participant = room.participants?.[socket.id];
-  if (!participant) {
-    console.warn(`[code:toggle-mode] BLOCKED: socket ${socket.id} not in room.participants`);
-    return;
-  }
-  if (!isRoomHost(room, socket)) {
-    console.warn(`[code:toggle-mode] BLOCKED: socket ${socket.id} is not host. organizerSocketId=${room.organizerSocketId}`);
-    return;
-  }
+      const room = rooms[roomId];
+      if (!room) {
+        console.warn(
+          `[code:toggle-mode] BLOCKED: room "${roomId}" not found. Active rooms:`,
+          Object.keys(rooms),
+        );
+        return;
+      }
+      const participant = room.participants?.[socket.id];
+      if (!participant) {
+        console.warn(
+          `[code:toggle-mode] BLOCKED: socket ${socket.id} not in room.participants`,
+        );
+        return;
+      }
+      if (!isRoomHost(room, socket)) {
+        console.warn(
+          `[code:toggle-mode] BLOCKED: socket ${socket.id} is not host. organizerSocketId=${room.organizerSocketId}`,
+        );
+        return;
+      }
 
-  // Keep organizerSocketId synced if host matched via participant.isOrganizer
-  room.organizerSocketId = socket.id;
-  socket.join(roomId);
+      // Keep organizerSocketId synced if host matched via participant.isOrganizer
+      room.organizerSocketId = socket.id;
+      socket.join(roomId);
 
-  const codeState = ensureRoomCodeState(room);
-  codeState.isOpen = Boolean(isOpen);
+      const codeState = ensureRoomCodeState(room);
+      codeState.isOpen = Boolean(isOpen);
 
-  io.to(roomId).emit("code:mode-updated", {
-    isOpen: codeState.isOpen,
-    language: codeState.language,
-    allowGuestWrite: codeState.allowGuestWrite,
-    allowGuestRun: codeState.allowGuestRun,
-    interviewMode: codeState.interviewMode,
-    toggledBy: resolveParticipantName(participant, "Host"),
-  });
-});
+      io.to(roomId).emit("code:mode-updated", {
+        isOpen: codeState.isOpen,
+        language: codeState.language,
+        allowGuestWrite: codeState.allowGuestWrite,
+        allowGuestRun: codeState.allowGuestRun,
+        interviewMode: codeState.interviewMode,
+        toggledBy: resolveParticipantName(participant, "Host"),
+      });
+    });
 
     // Late-joiner check: tells a newly joined user if Code Arena is already open
     socket.on("code:get-mode", ({ roomId }) => {
@@ -1203,11 +1330,18 @@ export const connectToSocket = (server) => {
     });
 
     // Full CRDT state snapshot when CodeArena mounts or reconnects
-    socket.on("code:sync-request", ({ roomId }) => {
+    socket.on("code:sync-request", ({ roomId } = {}) => {
+      if (
+        !socketLimiter.allow(socket, "code_sync", {
+          limit: 10,
+          windowMs: 30_000,
+        })
+      )
+        return;
       const room = rooms[roomId];
       if (!room || !room.participants?.[socket.id]) return;
 
-      socket.join(roomId); // Guarantee this socket receives room broadcasts
+      socket.join(roomId);
       const codeState = ensureRoomCodeState(room);
       const fullUpdate = Y.encodeStateAsUpdate(codeState.yDoc);
 
@@ -1224,8 +1358,10 @@ export const connectToSocket = (server) => {
       });
     });
 
-    // Relay binary Yjs CRDT delta immediately (O(1) broadcast, zero full-file sends)
-    socket.on("code:yjs-update", ({ roomId, update }) => {
+    // Relay binary Yjs CRDT delta immediately (O(1) broadcast, bounded size)
+    socket.on("code:yjs-update", ({ roomId, update } = {}) => {
+      if (!socketLimiter.allow(socket, "yjs", { limit: 150, windowMs: 10_000 }))
+        return;
       const room = rooms[roomId];
       if (!room || !room.participants?.[socket.id]) return;
       const codeState = ensureRoomCodeState(room);
@@ -1235,7 +1371,10 @@ export const connectToSocket = (server) => {
 
       try {
         const uint8 = toUint8Array(update);
-        if (!uint8 || uint8.length === 0) return;
+        if (!uint8 || uint8.length === 0 || uint8.length > MAX_YJS_UPDATE_BYTES)
+          return;
+        if (codeState.yDoc.getText("monaco").length > MAX_YJS_DOC_CHARS) return;
+
         Y.applyUpdate(codeState.yDoc, uint8);
         socket
           .to(roomId)
@@ -1246,11 +1385,19 @@ export const connectToSocket = (server) => {
     });
 
     // Relay live remote cursor & selection awareness
-    socket.on("code:awareness-update", ({ roomId, update }) => {
+    socket.on("code:awareness-update", ({ roomId, update } = {}) => {
+      if (
+        !socketLimiter.allow(socket, "awareness", {
+          limit: 120,
+          windowMs: 10_000,
+        })
+      )
+        return;
       const room = rooms[roomId];
       if (!room || !room.participants?.[socket.id]) return;
       const uint8 = toUint8Array(update);
-      if (!uint8 || uint8.length === 0) return;
+      if (!uint8 || uint8.length === 0 || uint8.length > MAX_AWARENESS_BYTES)
+        return;
       socket
         .to(roomId)
         .emit("code:awareness-update", { update: Buffer.from(uint8) });
@@ -1259,7 +1406,14 @@ export const connectToSocket = (server) => {
     // Language switch + optional starter template reset
     socket.on(
       "code:change-language",
-      ({ roomId, language, loadTemplate = false }) => {
+      ({ roomId, language, loadTemplate = false } = {}) => {
+        if (
+          !socketLimiter.allow(socket, "code_lang", {
+            limit: 10,
+            windowMs: 30_000,
+          })
+        )
+          return;
         const room = rooms[roomId];
         if (!room || !room.participants?.[socket.id]) return;
         if (!STARTER_SNIPPETS[language]) return;
@@ -1288,42 +1442,68 @@ export const connectToSocket = (server) => {
     );
 
     // Broadcast sandbox run output to all participants
-    socket.on("code:broadcast-output", ({ roomId, result }) => {
+    socket.on("code:broadcast-output", ({ roomId, result } = {}) => {
+      if (
+        !socketLimiter.allow(socket, "code_output", {
+          limit: 15,
+          windowMs: 60_000,
+        })
+      )
+        return;
       const room = rooms[roomId];
       if (!room || !room.participants?.[socket.id] || !result) return;
       const codeState = ensureRoomCodeState(room);
 
       if (!isRoomHost(room, socket) && !codeState.allowGuestRun) return;
 
-      codeState.lastOutput = result;
+      const sanitizedResult = {
+        ...result,
+        language: String(result.language || codeState.language).slice(0, 32),
+        executedBy: String(
+          result.executedBy ||
+            room.participants[socket.id].name ||
+            "Participant",
+        ).slice(0, 80),
+        stdout: String(result.stdout || "").slice(0, 16384),
+        stderr: String(result.stderr || "").slice(0, 16384),
+        exitCode: Number.isFinite(Number(result.exitCode))
+          ? Number(result.exitCode)
+          : 0,
+      };
+
+      codeState.lastOutput = sanitizedResult;
 
       const executedCode =
-  typeof result.code === "string" && result.code.trim()
-    ? result.code.slice(0, 65536)
-    : codeState.yDoc.getText("monaco").toString().slice(0, 65536);
+        typeof result.code === "string" && result.code.trim()
+          ? result.code.slice(0, 65536)
+          : codeState.yDoc.getText("monaco").toString().slice(0, 65536);
 
       codeState.executionHistory.push({
-        language: result.language,
-        executedBy:
-          result.executedBy ||
-          room.participants[socket.id].name ||
-          "Participant",
+        language: sanitizedResult.language,
+        executedBy: sanitizedResult.executedBy,
         code: executedCode,
-        stdout: result.stdout || "",
-        stderr: result.stderr || "",
-        exitCode: result.exitCode ?? 0,
+        stdout: sanitizedResult.stdout,
+        stderr: sanitizedResult.stderr,
+        exitCode: sanitizedResult.exitCode,
         ranAt: new Date(),
       });
       if (codeState.executionHistory.length > 15)
         codeState.executionHistory.shift();
 
-      io.to(roomId).emit("code:output-updated", { result });
+      io.to(roomId).emit("code:output-updated", { result: sanitizedResult });
     });
 
     // HOST-ONLY: Toggle Guest Write, Guest Run, and Interview Mode
     socket.on(
       "code:host-settings",
-      ({ roomId, allowGuestWrite, allowGuestRun, interviewMode }) => {
+      ({ roomId, allowGuestWrite, allowGuestRun, interviewMode } = {}) => {
+        if (
+          !socketLimiter.allow(socket, "code_settings", {
+            limit: 20,
+            windowMs: 30_000,
+          })
+        )
+          return;
         const room = rooms[roomId];
         if (!room || !isRoomHost(room, socket)) return;
         const codeState = ensureRoomCodeState(room);
@@ -1343,8 +1523,16 @@ export const connectToSocket = (server) => {
       },
     );
 
-    // Candidate telemetry -> Routed exclusively to Organizer
-    socket.on("interview:signal", ({ roomId, type, detail = "" }) => {
+    // Candidate telemetry -> Validated & routed exclusively to Organizer
+    socket.on("interview:signal", ({ roomId, type, detail = "" } = {}) => {
+      if (
+        !socketLimiter.allow(socket, "interview_sig", {
+          limit: 20,
+          windowMs: 60_000,
+        })
+      )
+        return;
+      if (!ALLOWED_INTEGRITY_TYPES.has(type)) return;
       const room = rooms[roomId];
       if (!room || !room.participants?.[socket.id]) return;
       if (isRoomHost(room, socket)) return;

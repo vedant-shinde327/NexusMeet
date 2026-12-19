@@ -5,7 +5,7 @@ import MicOffIcon from "@mui/icons-material/MicOff";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import VideocamOffIcon from "@mui/icons-material/VideocamOff";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
-import axios from "axios";
+import api from "../utils/app.js";
 import {
   ConnectionQuality,
   LogLevel,
@@ -61,6 +61,49 @@ const formatCountdown = (scheduledAt) => {
   )}m ${String(secs).padStart(2, "0")}s`;
 };
 
+const REJOIN_GRACE_MS = 2 * 60 * 1000;
+
+const getRoomCodeFromPath = () => {
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  return parts[parts.length - 1] || "room";
+};
+
+const getRejoinKey = (code) => `nexus_active_call_${code}`;
+
+const readRejoinState = (code) => {
+  try {
+    const raw = sessionStorage.getItem(getRejoinKey(code));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.leftAt && Date.now() - parsed.leftAt > REJOIN_GRACE_MS) {
+      sessionStorage.removeItem(getRejoinKey(code));
+      return null;
+    }
+    return parsed?.active ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveRejoinState = (code, data) => {
+  try {
+    sessionStorage.setItem(
+      getRejoinKey(code),
+      JSON.stringify({ ...data, active: true }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+const clearRejoinState = (code) => {
+  try {
+    sessionStorage.removeItem(getRejoinKey(code));
+  } catch {
+    // Ignore storage errors
+  }
+};
+
 export default function VideoMeetComponent() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -82,22 +125,35 @@ export default function VideoMeetComponent() {
   const localVideoref = useRef(null);
   const audioContainerRef = useRef(null);
 
-  const [customUsername, setCustomUsername] = useState(null);
+  const [rejoinSnapshot] = useState(() =>
+    readRejoinState(getRoomCodeFromPath()),
+  );
+  const inCallRef = useRef(false);
+  const [rejoining, setRejoining] = useState(Boolean(rejoinSnapshot));
+
+  const [customUsername, setCustomUsername] = useState(
+    rejoinSnapshot?.name ?? null,
+  );
   const username =
     customUsername !== null
       ? customUsername
       : userData?.name || localStorage.getItem("userName") || "";
-  const [askForUsername, setAskForUsername] = useState(true);
+  const [askForUsername, setAskForUsername] = useState(!rejoinSnapshot);
+
   const [waitingForApproval, setWaitingForApproval] = useState(false);
   const [deniedMessage, setDeniedMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
   const [lobbyPreviewStream, setLobbyPreviewStream] = useState(null);
 
   // Media Hardware & Device States
+  const [video, setVideo] = useState(
+    rejoinSnapshot ? Boolean(rejoinSnapshot.video) : true,
+  );
+  const [audio, setAudio] = useState(
+    rejoinSnapshot ? Boolean(rejoinSnapshot.audio) : true,
+  );
   const [videoAvailable, setVideoAvailable] = useState(true);
   const [audioAvailable, setAudioAvailable] = useState(true);
-  const [video, setVideo] = useState(true);
-  const [audio, setAudio] = useState(true);
   const [screen, setScreen] = useState(false);
   const [screenAvailable] = useState(() =>
     Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
@@ -216,12 +272,22 @@ export default function VideoMeetComponent() {
     }, 4000);
   }, []);
 
+  const stopLobbyPreviewStream = useCallback(() => {
+    if (lobbyPreviewStreamRef.current) {
+      lobbyPreviewStreamRef.current.getTracks().forEach((t) => t.stop());
+      lobbyPreviewStreamRef.current = null;
+    }
+    setLobbyPreviewStream(null);
+  }, []);
+
   // Fetch Meeting Metadata on Mount
   useEffect(() => {
+    let cancelled = false;
     const code = getRoomCode();
-    axios
-      .get(`${server}/api/meeting/details/${code}`)
+    api
+      .get(`/api/meeting/details/${encodeURIComponent(code)}`)
       .then((res) => {
+        if (cancelled) return;
         if (res.data?.title) setMeetingTitle(res.data.title);
         if (res.data?.status === "completed") {
           stopLobbyPreviewStream();
@@ -235,6 +301,7 @@ export default function VideoMeetComponent() {
         }
       })
       .catch((err) => {
+        if (cancelled) return;
         if (err.response?.status === 404 && !location.state?.isNewMeeting) {
           stopLobbyPreviewStream();
           setMeetingClosedInfo({
@@ -246,6 +313,10 @@ export default function VideoMeetComponent() {
           });
         }
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Auto-Pin Presenter When Screen Sharing Starts
@@ -275,14 +346,6 @@ export default function VideoMeetComponent() {
       setPinnedTileId((curr) => (curr === prevId ? null : curr));
     }
   }, [participants]);
-
-  const stopLobbyPreviewStream = useCallback(() => {
-    if (lobbyPreviewStreamRef.current) {
-      lobbyPreviewStreamRef.current.getTracks().forEach((t) => t.stop());
-      lobbyPreviewStreamRef.current = null;
-    }
-    setLobbyPreviewStream(null);
-  }, []);
 
   const refreshMediaDevices = useCallback(async () => {
     try {
@@ -382,7 +445,7 @@ export default function VideoMeetComponent() {
   useEffect(() => {
     let cancelled = false;
     Promise.resolve().then(() => {
-      if (!cancelled) {
+      if (!cancelled && !rejoinSnapshot) {
         initLobbyPreview();
       }
     });
@@ -392,11 +455,17 @@ export default function VideoMeetComponent() {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       stopLobbyPreviewStream();
       if (lkRoomRef.current) {
+        lkRoomRef.current.removeAllListeners();
         lkRoomRef.current.disconnect();
         lkRoomRef.current = null;
       }
       if (socketRef.current) {
+        socketRef.current.removeAllListeners();
         socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      if (audioContainerRef.current) {
+        audioContainerRef.current.innerHTML = "";
       }
     };
   }, [initLobbyPreview, stopLobbyPreviewStream]);
@@ -474,7 +543,7 @@ export default function VideoMeetComponent() {
     async (livekitUrl, livekitToken, initialAudio, initialVideo) => {
       if (!livekitUrl || !livekitToken) {
         showToast(
-          "LiveKit credentials missing in backend .env. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET.",
+          "Video media service is temporarily unavailable. Please try again shortly.",
         );
         return;
       }
@@ -848,16 +917,23 @@ export default function VideoMeetComponent() {
   const disconnectMediaAndSocket = useCallback(async () => {
     stopLobbyPreviewStream();
     if (lkRoomRef.current) {
+      lkRoomRef.current.removeAllListeners();
       await lkRoomRef.current.disconnect().catch(() => {});
       lkRoomRef.current = null;
     }
     if (socketRef.current) {
+      socketRef.current.removeAllListeners();
       socketRef.current.disconnect();
       socketRef.current = null;
+    }
+    if (audioContainerRef.current) {
+      audioContainerRef.current.innerHTML = "";
     }
   }, [stopLobbyPreviewStream]);
 
   const handleLeaveOnly = useCallback(async () => {
+    inCallRef.current = false;
+    clearRejoinState(getRoomCode());
     const token = localStorage.getItem("token");
     try {
       await disconnectMediaAndSocket();
@@ -865,14 +941,13 @@ export default function VideoMeetComponent() {
       console.error(e);
     }
     navigate(token ? "/home" : "/");
-  }, [disconnectMediaAndSocket, navigate]);
+  }, [disconnectMediaAndSocket, getRoomCode, navigate]);
 
   const handleEndMeetingForAll = useCallback(() => {
-    const token = localStorage.getItem("token");
-    if (token) {
-      localStorage.removeItem("nexus_scheduled_meetings");
-      localStorage.removeItem(`nexus_scheduled_${token}`);
-    }
+    inCallRef.current = false;
+    clearRejoinState(getRoomCode());
+    localStorage.removeItem("nexus_scheduled_meetings");
+    localStorage.removeItem("nexus_scheduled_meetings_v2");
 
     if (socketRef.current?.connected && isOrganizerRef.current) {
       socketRef.current.emit("host-moderate-participant", {
@@ -882,7 +957,7 @@ export default function VideoMeetComponent() {
     } else {
       handleLeaveOnly();
     }
-  }, [handleLeaveOnly]);
+  }, [getRoomCode, handleLeaveOnly]);
 
   const handleControlDockEndClick = useCallback(() => {
     if (isOrganizerRef.current) {
@@ -913,12 +988,18 @@ export default function VideoMeetComponent() {
 
     socketRef.current.on("connect_error", (err) => {
       console.error("Socket connection error:", err.message);
+      inCallRef.current = false;
+      clearRejoinState(getRoomCode());
+      setRejoining(false);
+      setAskForUsername(true);
       setConnecting(false);
       setDeniedMessage(
-        `Cannot reach signaling server (${server}). Make sure your backend server is running on port 8000.`,
+        "Cannot reach the meeting server right now. Check your internet connection and try again.",
       );
       if (socketRef.current) {
+        socketRef.current.removeAllListeners();
         socketRef.current.disconnect();
+        socketRef.current = null;
       }
     });
 
@@ -943,6 +1024,9 @@ export default function VideoMeetComponent() {
     });
 
     socketRef.current.on("meeting-not-started", (info) => {
+      inCallRef.current = false;
+      clearRejoinState(getRoomCode());
+      setRejoining(false);
       setWaitingForApproval(false);
       setAskForUsername(false);
       setScheduledInfo(info);
@@ -951,11 +1035,15 @@ export default function VideoMeetComponent() {
     });
 
     socketRef.current.on("waiting-for-host", () => {
+      setRejoining(false);
       setWaitingForApproval(true);
       setAskForUsername(false);
     });
 
     socketRef.current.on("join-denied", ({ message: msg }) => {
+      inCallRef.current = false;
+      clearRejoinState(getRoomCode());
+      setRejoining(false);
       setWaitingForApproval(false);
       setAskForUsername(true);
       setDeniedMessage(
@@ -966,6 +1054,7 @@ export default function VideoMeetComponent() {
 
     socketRef.current.on("join-accepted", async (payload) => {
       socketRef.current?.emit("code:get-mode", { roomId: getRoomCode() });
+      setRejoining(false);
       setWaitingForApproval(false);
       setAskForUsername(false);
       setIsOrganizer(Boolean(payload.isOrganizer));
@@ -987,6 +1076,13 @@ export default function VideoMeetComponent() {
           }
         }
       }
+
+      inCallRef.current = true;
+      saveRejoinState(getRoomCode(), {
+        name: usernameRef.current.trim() || "Participant",
+        audio: initialMic,
+        video: initialCam,
+      });
 
       if (Array.isArray(payload.participants)) {
         setParticipants(payload.participants);
@@ -1143,6 +1239,9 @@ export default function VideoMeetComponent() {
     });
 
     socketRef.current.on("kicked-from-room", async ({ message: kickMsg }) => {
+      inCallRef.current = false;
+      clearRejoinState(getRoomCode());
+      setRejoining(false);
       await disconnectMediaAndSocket();
       setModalNotice({
         title: "Removed from Meeting",
@@ -1154,6 +1253,9 @@ export default function VideoMeetComponent() {
     socketRef.current.on(
       "meeting-ended-by-host",
       async ({ message: endMsg }) => {
+        inCallRef.current = false;
+        clearRejoinState(getRoomCode());
+        setRejoining(false);
         await disconnectMediaAndSocket();
         setShowEndModal(false);
         setModalNotice({
@@ -1209,6 +1311,9 @@ export default function VideoMeetComponent() {
     });
 
     socketRef.current.on("meeting-unavailable", (info) => {
+      inCallRef.current = false;
+      clearRejoinState(getRoomCode());
+      setRejoining(false);
       stopLobbyPreviewStream();
       setWaitingForApproval(false);
       setAskForUsername(false);
@@ -1226,6 +1331,28 @@ export default function VideoMeetComponent() {
     showToast,
     userData?.username,
   ]);
+
+  // Auto-rejoin immediately on page refresh (skips Pre-Join Lobby)
+  useEffect(() => {
+    if (!rejoinSnapshot) return;
+    connectToSocketServer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Snapshot latest mic/cam state right before tab reload
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      if (!inCallRef.current) return;
+      saveRejoinState(getRoomCode(), {
+        name: usernameRef.current.trim() || "Participant",
+        audio: audioRef.current,
+        video: videoRef.current,
+        leftAt: Date.now(),
+      });
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [getRoomCode]);
 
   // Live Countdown Timer if Participant Arrives Before Scheduled Time
   useEffect(() => {
@@ -1581,6 +1708,20 @@ export default function VideoMeetComponent() {
               Back to dashboard
             </button>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (rejoining) {
+    return (
+      <div className="vm-lobby-wrapper">
+        <div className="vm-waiting-card">
+          <div className="vm-waiting-spinner" />
+          <h2>Reconnecting to meeting...</h2>
+          <p>
+            Restoring your session in room <strong>{getRoomCode()}</strong>.
+          </p>
         </div>
       </div>
     );

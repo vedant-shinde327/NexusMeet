@@ -6,13 +6,17 @@ import {
   getMeetingDetails,
   deleteScheduledMeeting,
 } from "../controllers/meeting.controller.js";
+import { requireAuth } from "../middleware/requireAuth.js";
 
 const router = Router();
 
-router.post("/create", createMeeting);
-router.get("/scheduled", getUpcomingMeetings);
-router.post("/complete/:code", completeMeeting);
+// Public Pre-Join Lobby check
 router.get("/details/:code", getMeetingDetails);
-router.delete("/:code", deleteScheduledMeeting);
+
+// Protected organizer routes
+router.post("/create", requireAuth, createMeeting);
+router.get("/scheduled", requireAuth, getUpcomingMeetings);
+router.post("/complete/:code", requireAuth, completeMeeting);
+router.delete("/:code", requireAuth, deleteScheduledMeeting);
 
 export default router;

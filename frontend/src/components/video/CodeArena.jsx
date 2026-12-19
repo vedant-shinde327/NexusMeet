@@ -1,8 +1,7 @@
 // frontend/src/components/video/CodeArena.jsx
 import { memo, useState, useCallback, useEffect, useRef } from "react";
 import Editor from "@monaco-editor/react";
-import axios from "axios";
-import server from "../../environment";
+import api from "../../utils/app.js";
 import { useCollaborativeCode } from "../../hooks/useCollaborativeCode";
 import "./CodeArena.css";
 
@@ -114,6 +113,16 @@ const CodeArena = memo(function CodeArena({
     const code = getCurrentCode();
     if (!code.trim()) return;
 
+    if (!localStorage.getItem("token")) {
+      setConsoleTab("output");
+      if (window.innerWidth <= MOBILE_BREAKPOINT) {
+        setMobileTab("output");
+        setShowMobileOptions(false);
+      }
+      setRunError("Please sign in to a NexusMeet account to execute code.");
+      return;
+    }
+
     setIsRunning(true);
     setRunError("");
     setConsoleTab("output");
@@ -123,14 +132,17 @@ const CodeArena = memo(function CodeArena({
     }
 
     try {
-      const res = await axios.post(`${server}/api/code/execute`, {
-        token: localStorage.getItem("token"),
-        roomId,
-        socketId: socketRef.current?.id || null,
-        language,
-        code,
-        stdin,
-      });
+      const res = await api.post(
+        "/api/code/execute",
+        {
+          roomId,
+          socketId: socketRef.current?.id || null,
+          language,
+          code,
+          stdin,
+        },
+        { timeout: 30000 },
+      );
       socketRef.current?.emit("code:broadcast-output", {
         roomId,
         result: { ...res.data, code },

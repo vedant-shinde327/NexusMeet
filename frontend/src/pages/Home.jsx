@@ -10,19 +10,18 @@ import MicIcon from "@mui/icons-material/Mic";
 import PersonIcon from "@mui/icons-material/Person";
 import RestoreIcon from "@mui/icons-material/Restore";
 import VideocamIcon from "@mui/icons-material/Videocam";
-import axios from "axios";
 import { useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AuthContext from "../contexts/AuthContext";
-import server from "../environment";
+import api from "../utils/app.js";
 import { warmupBackend } from "../utils/warmupBackend";
-import withAuth, { clearAuthSession } from "../utils/withAuth";
+import withAuth from "../utils/withAuth";
 import "./Home.css";
 
-const getScheduleStorageKey = () => {
-  const token = localStorage.getItem("token");
-  return token ? `nexus_scheduled_${token}` : null;
-};
+const SCHEDULE_STORAGE_KEY = "nexus_scheduled_meetings_v2";
+
+const getScheduleStorageKey = () =>
+  localStorage.getItem("token") ? SCHEDULE_STORAGE_KEY : null;
 
 const getLocalTodayDate = () => {
   const now = new Date();
@@ -59,8 +58,13 @@ const formatLiveCountdown = (isoString, nowMs) => {
 function Home() {
   const navigate = useNavigate();
   const [meetingInput, setMeetingInput] = useState("");
-  const { userData, setUserData, addToUserHistory, getUserProfile } =
-    useContext(AuthContext);
+  const {
+    userData,
+    setUserData,
+    addToUserHistory,
+    getUserProfile,
+    handleLogout: logoutFromContext,
+  } = useContext(AuthContext);;
 
   const [scheduledMeetings, setScheduledMeetings] = useState(() => {
     try {
@@ -136,13 +140,12 @@ function Home() {
 
   const loadScheduledMeetings = async () => {
     try {
-      const token = localStorage.getItem("token");
-      if (!token) {
+      if (!localStorage.getItem("token")) {
         setScheduledMeetings([]);
         return;
       }
-      const res = await axios.get(`${server}/api/meeting/scheduled`, {
-        params: { token, _t: Date.now() },
+      const res = await api.get("/api/meeting/scheduled", {
+        params: { _t: Date.now() },
       });
       if (Array.isArray(res.data)) {
         syncMeetingsState(res.data);
@@ -236,10 +239,7 @@ function Home() {
     setActionError("");
     setCreating(true);
     try {
-      const token = localStorage.getItem("token");
-      const response = await axios.post(`${server}/api/meeting/create`, {
-        token,
-        username: currentUsername,
+      const response = await api.post("/api/meeting/create", {
         organizerName: displayName,
         title: `${displayName}'s Instant Room`,
         isScheduled: false,
@@ -275,7 +275,6 @@ function Home() {
     setActionError("");
     setCreating(true);
     try {
-      const token = localStorage.getItem("token");
       const [year, month, day] = scheduleDate.split("-").map(Number);
       const [hours, minutes] = scheduleTime.split(":").map(Number);
       const combinedDate = new Date(year, month - 1, day, hours, minutes, 0);
@@ -283,9 +282,7 @@ function Home() {
       const cleanTitle =
         scheduleTitle.trim() || `${displayName}'s Scheduled Meeting`;
 
-      const response = await axios.post(`${server}/api/meeting/create`, {
-        token,
-        username: currentUsername,
+      const response = await api.post("/api/meeting/create", {
         organizerName: displayName,
         title: cleanTitle,
         scheduledAt: combinedDate.toISOString(),
@@ -324,12 +321,10 @@ function Home() {
     syncMeetingsState(remaining);
 
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${server}/api/meeting/${code}`, {
-        params: { token, username: currentUsername },
-      });
+      await api.delete(`/api/meeting/${encodeURIComponent(code)}`);
     } catch (e) {
       console.error("Failed to remove scheduled meeting:", e);
+      loadScheduledMeetings();
     }
   };
 
@@ -344,10 +339,13 @@ function Home() {
     });
   };
 
-  const handleLogout = () => {
-    clearAuthSession();
-    setUserData(null);
-    navigate("/auth");
+  const handleLogout = async () => {
+    try {
+      localStorage.removeItem(SCHEDULE_STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    await logoutFromContext();
   };
 
   const handleJoinVideoCall = async (e) => {

@@ -1,0 +1,219 @@
+{
+    "metrics": {
+        "data_sent": {
+            "rate": 8809.651998505937,
+            "count": 819371
+        },
+        "http_req_tls_handshaking": {
+            "med": 0,
+            "max": 0,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0,
+            "min": 0
+        },
+        "checks": {
+            "passes": 6324,
+            "fails": 0,
+            "value": 1
+        },
+        "http_req_sending": {
+            "max": 2.5096,
+            "p(90)": 0,
+            "p(95)": 0.5350250000000001,
+            "avg": 0.04447459690167564,
+            "min": 0,
+            "med": 0
+        },
+        "vus": {
+            "value": 0,
+            "min": 0,
+            "max": 60
+        },
+        "http_reqs": {
+            "count": 6326,
+            "rate": 68.0154149250444
+        },
+        "vus_max": {
+            "max": 60,
+            "value": 60,
+            "min": 60
+        },
+        "data_received": {
+            "count": 15961097,
+            "rate": 171609.33213940583
+        },
+        "http_req_duration{endpoint:vault_list}": {
+            "avg": 264.44772802024016,
+            "min": 50.1707,
+            "med": 121.7297,
+            "max": 1265.3379,
+            "p(90)": 771.5664,
+            "p(95)": 835.3378,
+            "thresholds": {
+                "p(95)<500": true
+            }
+        },
+        "group_duration": {
+            "min": 42.3193,
+            "med": 153.1916,
+            "max": 1331.2823,
+            "p(90)": 762.3896299999999,
+            "p(95)": 886.6660899999999,
+            "avg": 273.18061622390906
+        },
+        "iterations": {
+            "count": 1581,
+            "rate": 16.998477868557572
+        },
+        "http_req_duration{endpoint:meeting_details}": {
+            "p(90)": 546.5278,
+            "p(95)": 624.7875,
+            "avg": 246.31004364326373,
+            "min": 42.3193,
+            "med": 183.6162,
+            "max": 1009.2964,
+            "thresholds": {
+                "p(95)<300": true
+            }
+        },
+        "http_req_duration": {
+            "p(90)": 761.6976999999999,
+            "p(95)": 886.1922,
+            "avg": 272.8754534302879,
+            "min": 42.3193,
+            "med": 152.9479,
+            "max": 1331.2823,
+            "thresholds": {
+                "p(95)<400": true
+            }
+        },
+        "http_req_receiving": {
+            "avg": 0.3873674043629456,
+            "min": 0,
+            "med": 0.36795,
+            "max": 17.2218,
+            "p(90)": 0.94295,
+            "p(95)": 1.0068
+        },
+        "http_req_duration{expected_response:true}": {
+            "p(95)": 886.1922,
+            "avg": 272.8754534302879,
+            "min": 42.3193,
+            "med": 152.9479,
+            "max": 1331.2823,
+            "p(90)": 761.6976999999999
+        },
+        "http_req_blocked": {
+            "avg": 0.05042546632943409,
+            "min": 0,
+            "med": 0,
+            "max": 37.5936,
+            "p(90)": 0,
+            "p(95)": 0
+        },
+        "http_req_waiting": {
+            "max": 1331.2823,
+            "p(90)": 761.3244500000001,
+            "p(95)": 885.4267,
+            "avg": 272.4436114290232,
+            "min": 41.6521,
+            "med": 152.49785
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 6326,
+            "thresholds": {
+                "rate<0.01": false
+            },
+            "value": 0
+        },
+        "http_req_connecting": {
+            "med": 0,
+            "max": 26.4728,
+            "p(90)": 0,
+            "p(95)": 0,
+            "avg": 0.026927805880493205,
+            "min": 0
+        },
+        "iteration_duration": {
+            "p(95)": 2856.0037,
+            "avg": 1595.6114802024015,
+            "min": 758.8746,
+            "med": 1430.4936,
+            "max": 3124.607,
+            "p(90)": 2627.7971
+        }
+    },
+    "setup_data": {
+        "roomCode": "kdd-5ynu-w74"
+    },
+    "root_group": {
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {
+            "Meeting Details (Public)": {
+                "name": "Meeting Details (Public)",
+                "path": "::Meeting Details (Public)",
+                "id": "1618bc1aaec66efc5d2a2b8406e1ee96",
+                "groups": {},
+                "checks": {
+                    "details 200": {
+                        "passes": 1581,
+                        "fails": 0,
+                        "name": "details 200",
+                        "path": "::Meeting Details (Public)::details 200",
+                        "id": "ceb36f1afe5e76cc8b2a7548d37973ab"
+                    }
+                }
+            },
+            "User Profile": {
+                "name": "User Profile",
+                "path": "::User Profile",
+                "id": "5c8dbd402c769d48cf7951281377e385",
+                "groups": {},
+                "checks": {
+                    "profile 200": {
+                        "id": "5864d52c49b8a89285d19ff03ce3fcf9",
+                        "passes": 1581,
+                        "fails": 0,
+                        "name": "profile 200",
+                        "path": "::User Profile::profile 200"
+                    }
+                }
+            },
+            "Scheduled Meetings": {
+                "name": "Scheduled Meetings",
+                "path": "::Scheduled Meetings",
+                "id": "5e5b30ceda3e5a92fd6122b208595ab1",
+                "groups": {},
+                "checks": {
+                    "scheduled 200": {
+                        "fails": 0,
+                        "name": "scheduled 200",
+                        "path": "::Scheduled Meetings::scheduled 200",
+                        "id": "54c341fafbfc3768827783551a97b7d0",
+                        "passes": 1581
+                    }
+                }
+            },
+            "Vault Summary List": {
+                "groups": {},
+                "checks": {
+                    "vault list 200": {
+                        "name": "vault list 200",
+                        "path": "::Vault Summary List::vault list 200",
+                        "id": "866d48533045f2b53ff997833e167f15",
+                        "passes": 1581,
+                        "fails": 0
+                    }
+                },
+                "name": "Vault Summary List",
+                "path": "::Vault Summary List",
+                "id": "73c35cc59d370c62c21aca3d29834ad1"
+            }
+        },
+        "checks": {},
+        "name": "",
+        "path": ""
+    }
+}

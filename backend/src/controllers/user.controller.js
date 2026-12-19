@@ -1,95 +1,132 @@
 import { User } from "../models/users.model.js";
+import { Meeting } from "../models/meeting.model.js";
+import { invalidateAuthToken } from "../middleware/requireAuth.js";
 import httpStatus from "http-status";
-import bcrypt, { compare, hash } from "bcrypt";
+import bcrypt from "bcrypt";
 import crypto from "crypto";
-import {Meeting} from "../models/meeting.model.js";
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const login = async (req, res) => {
-  const { username, password } = req.body;
-
   try {
-    if (!username || !password) {
-      return res.status(400).json({ message: "all fields are required" });
+    const cleanUsername = String(req.body?.username || "").trim();
+    const password = String(req.body?.password || "");
+
+    if (!cleanUsername || !password) {
+      return res
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "Username and password are required." });
     }
 
-    const user = await User.findOne({ username });
-
+    const user = await User.findOne({ username: cleanUsername });
     if (!user) {
       return res
-        .status(httpStatus.NOT_FOUND)
-        .json({ message: "user not found" });
+        .status(httpStatus.UNAUTHORIZED)
+        .json({ message: "Invalid username or password." });
     }
 
     const isMatch = await bcrypt.compare(password, user.password);
-
     if (!isMatch) {
-      return res.status(httpStatus.UNAUTHORIZED).json({
-        message: "Invalid Credentials",
-      });
+      return res
+        .status(httpStatus.UNAUTHORIZED)
+        .json({ message: "Invalid username or password." });
     }
 
-    const token = crypto.randomBytes(20).toString("hex");
+    // Evict previous session token from cache before issuing a fresh one
+    if (user.token) {
+      invalidateAuthToken(user.token);
+    }
+
+    const token = crypto.randomBytes(32).toString("hex");
     user.token = token;
+    user.tokenExpiry = new Date(Date.now() + SESSION_TTL_MS);
     await user.save();
 
     return res.status(httpStatus.OK).json({
-      token: token,
+      token,
       name: user.name,
       username: user.username,
     });
   } catch (e) {
-    return res.status(500).json({ message: `Something went wrong: ${e}` });
+    console.error("[user.controller] login error:", e.message);
+    return res
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Login failed. Please try again." });
   }
 };
 
 const register = async (req, res) => {
-  const { name, username, password } = req.body || {};
-
   try {
-    if (!name || !username || !password) {
+    const cleanName = String(req.body?.name || "").trim();
+    const cleanUsername = String(req.body?.username || "").trim();
+    const password = String(req.body?.password || "");
+
+    if (!cleanName || !cleanUsername || !password) {
       return res
         .status(httpStatus.BAD_REQUEST)
-        .json({ message: "Name, username, and password are required" });
+        .json({ message: "Name, username, and password are required." });
+    }
+    if (cleanUsername.length < 3 || cleanUsername.length > 40) {
+      return res
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "Username must be between 3 and 40 characters." });
+    }
+    if (password.length < 6) {
+      return res
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "Password must be at least 6 characters." });
     }
 
-    const existingUser = await User.findOne({ username: username.trim() }).lean();
+    const existingUser = await User.findOne({ username: cleanUsername })
+      .select("_id")
+      .lean();
     if (existingUser) {
       return res
-        .status(httpStatus.FOUND)
-        .json({ message: "user already exists" });
+        .status(httpStatus.CONFLICT)
+        .json({ message: "Username is already taken." });
     }
-    const hashedPassword = await bcrypt.hash(password, 10);
 
-    const newUser = new User({
-      name: name.trim(),
-      username: username.trim(),
+    const hashedPassword = await bcrypt.hash(password, 10);
+    await User.create({
+      name: cleanName.slice(0, 80),
+      username: cleanUsername,
       password: hashedPassword,
     });
-    await newUser.save();
 
-    return res.status(httpStatus.CREATED).json({ message: "User registered" });
+    return res
+      .status(httpStatus.CREATED)
+      .json({ message: "User registered successfully." });
   } catch (e) {
-    return res.status(500).json({ message: `Something went wrong: ${e.message}` });
+    console.error("[user.controller] register error:", e.message);
+    return res
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Registration failed. Please try again." });
   }
 };
 
-const getUserHistory = async (req, res) => {
-  const { token } = req.query;
-
-  if (!token) {
-    return res
-      .status(httpStatus.BAD_REQUEST)
-      .json({ message: "Token is required" });
-  }
-
+// POST /api/auth/logout (Protected by requireAuth)
+const logout = async (req, res) => {
   try {
-    // FIXED: select BOTH username and name so identityMatches actually includes user.name
-    const user = await User.findOne({ token }).select("username name").lean();
-    if (!user) {
-      return res
-        .status(httpStatus.UNAUTHORIZED)
-        .json({ message: "Invalid session token" });
-    }
+    const token = req.authToken;
+    invalidateAuthToken(token);
+    await User.updateOne(
+      { _id: req.user._id },
+      { $set: { token: null, tokenExpiry: null } },
+    );
+    return res.status(httpStatus.OK).json({ message: "Logged out." });
+  } catch (e) {
+    console.error("[user.controller] logout error:", e.message);
+    return res
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Failed to log out." });
+  }
+};
+
+// GET /api/auth/get_all_activity (Protected by requireAuth)
+const getUserHistory = async (req, res) => {
+  try {
+    const user = req.user;
+    const token = req.authToken;
 
     const normUsername = String(user.username || "")
       .trim()
@@ -119,43 +156,37 @@ const getUserHistory = async (req, res) => {
       ],
     })
       .select(
-        "-vault.chatSnapshot -vault.finalCode -vault.executionHistory -vault.integrityEvents -vault.hostPrivateNotes",
+        "-organizerToken -vault.chatSnapshot -vault.finalCode -vault.executionHistory -vault.integrityEvents -vault.hostPrivateNotes",
       )
       .sort({ date: -1 })
+      .limit(100)
       .lean();
 
-    return res.json(meetings);
+    return res.status(httpStatus.OK).json(meetings);
   } catch (e) {
+    console.error("[user.controller] getUserHistory error:", e.message);
     return res
-      .status(500)
-      .json({ message: `Something went wrong: ${e.message}` });
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Failed to load activity history." });
   }
 };
 
+// POST /api/auth/add_to_activity (Protected by requireAuth)
 const addToHistory = async (req, res) => {
-  const { token, meeting_code } = req.body || {};
-  const cleanCode = String(meeting_code || "").trim();
-
-  if (!token || !cleanCode) {
-    return res
-      .status(httpStatus.BAD_REQUEST)
-      .json({ message: "Token and meeting_code are required" });
-  }
-
   try {
-    const user = await User.findOne({ token }).select("username").lean();
-    if (!user) {
+    const cleanCode = String(req.body?.meeting_code || "").trim();
+    if (!cleanCode) {
       return res
-        .status(httpStatus.UNAUTHORIZED)
-        .json({ message: "Invalid session token" });
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "meeting_code is required." });
     }
 
     await Meeting.findOneAndUpdate(
-      { user_id: user.username, meetingCode: cleanCode },
+      { user_id: req.user.username, meetingCode: cleanCode },
       {
         $set: { date: new Date() },
         $setOnInsert: {
-          user_id: user.username,
+          user_id: req.user.username,
           meetingCode: cleanCode,
           expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
         },
@@ -163,123 +194,137 @@ const addToHistory = async (req, res) => {
       { upsert: true, returnDocument: "after" },
     );
 
-    return res.status(httpStatus.CREATED).json({ message: "Added to history" });
-  } catch (e) {
     return res
-      .status(500)
-      .json({ message: `Something went wrong: ${e.message}` });
-  }
-};
-
-// GET /api/auth/get_user_profile?token=...
-const getUserProfile = async (req, res) => {
-  const { token } = req.query;
-
-  if (!token) {
-    return res.status(httpStatus.BAD_REQUEST).json({ message: "Token is required" });
-  }
-
-  try {
-    const user = await User.findOne({ token }).select("name username").lean();
-    if (!user) {
-      return res.status(httpStatus.NOT_FOUND).json({ message: "User not found" });
-    }
-    return res.status(httpStatus.OK).json({
-      name: user.name,
-      username: user.username,
-    });
+      .status(httpStatus.CREATED)
+      .json({ message: "Added to history." });
   } catch (e) {
-    return res.status(500).json({ message: `Error fetching profile: ${e.message}` });
+    console.error("[user.controller] addToHistory error:", e.message);
+    return res
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Failed to save history." });
   }
 };
 
-// PUT /api/auth/update_user_profile
+// GET /api/auth/get_user_profile (Protected by requireAuth — 0 extra DB queries when cached)
+const getUserProfile = async (req, res) => {
+  return res.status(httpStatus.OK).json({
+    name: req.user.name,
+    username: req.user.username,
+  });
+};
+
+// PUT /api/auth/update_user_profile (Protected by requireAuth)
 const updateUserProfile = async (req, res) => {
-  const { token, name, username } = req.body;
-
-  if (!token) {
-    return res.status(httpStatus.BAD_REQUEST).json({ message: "Token is required" });
-  }
-
   try {
-    const user = await User.findOne({ token });
+    const { name, username } = req.body || {};
+    const user = await User.findById(req.user._id);
     if (!user) {
-      return res.status(httpStatus.NOT_FOUND).json({ message: "User not found" });
+      return res
+        .status(httpStatus.NOT_FOUND)
+        .json({ message: "User not found." });
     }
 
-    if (name && name.trim()) {
-      user.name = name.trim();
+    if (name && String(name).trim()) {
+      user.name = String(name).trim().slice(0, 80);
     }
 
-    if (username && username.trim() && username.trim() !== user.username) {
-      const existingUser = await User.findOne({ username: username.trim() });
-      if (existingUser) {
-        return res.status(httpStatus.CONFLICT).json({ message: "Username is already taken" });
+    const nextUsername = username ? String(username).trim() : "";
+    if (nextUsername && nextUsername !== user.username) {
+      if (nextUsername.length < 3 || nextUsername.length > 40) {
+        return res
+          .status(httpStatus.BAD_REQUEST)
+          .json({ message: "Username must be between 3 and 40 characters." });
       }
-      user.username = username.trim();
+      const existingUser = await User.findOne({ username: nextUsername })
+        .select("_id")
+        .lean();
+      if (existingUser) {
+        return res
+          .status(httpStatus.CONFLICT)
+          .json({ message: "Username is already taken." });
+      }
+      user.username = nextUsername;
     }
 
     await user.save();
+    invalidateAuthToken(req.authToken);
 
     return res.status(httpStatus.OK).json({
-      message: "Profile updated successfully",
+      message: "Profile updated successfully.",
       user: {
         name: user.name,
         username: user.username,
       },
     });
   } catch (e) {
-    return res.status(500).json({ message: `Error updating profile: ${e.message}` });
+    console.error("[user.controller] updateUserProfile error:", e.message);
+    return res
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Failed to update profile." });
   }
 };
 
-// PUT /api/auth/change_password
+// PUT /api/auth/change_password (Protected by requireAuth + loginLimiter)
 const changePassword = async (req, res) => {
-  const { token, currentPassword, newPassword } = req.body;
-
-  if (!token || !currentPassword || !newPassword) {
-    return res
-      .status(httpStatus.BAD_REQUEST)
-      .json({ message: "All password fields are required" });
-  }
-
-  if (newPassword.length < 6) {
-    return res
-      .status(httpStatus.BAD_REQUEST)
-      .json({ message: "New password must be at least 6 characters" });
-  }
-
   try {
-    const user = await User.findOne({ token });
+    const currentPassword = String(req.body?.currentPassword || "");
+    const newPassword = String(req.body?.newPassword || "");
+
+    if (!currentPassword || !newPassword) {
+      return res
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "Current and new password are required." });
+    }
+    if (newPassword.length < 6) {
+      return res
+        .status(httpStatus.BAD_REQUEST)
+        .json({ message: "New password must be at least 6 characters." });
+    }
+
+    const user = await User.findById(req.user._id);
     if (!user) {
       return res
         .status(httpStatus.NOT_FOUND)
-        .json({ message: "User not found" });
+        .json({ message: "User not found." });
     }
 
     const isPasswordValid = await bcrypt.compare(
       currentPassword,
-      user.password
+      user.password,
     );
-
     if (!isPasswordValid) {
       return res
         .status(httpStatus.UNAUTHORIZED)
-        .json({ message: "Current password is incorrect" });
+        .json({ message: "Current password is incorrect." });
     }
 
-    const hashedNewPassword = await bcrypt.hash(newPassword, 10);
-    user.password = hashedNewPassword;
+    // Rotate session token & evict old token so any compromised session dies immediately
+    invalidateAuthToken(req.authToken);
+    const nextToken = crypto.randomBytes(32).toString("hex");
+    user.password = await bcrypt.hash(newPassword, 10);
+    user.token = nextToken;
+    user.tokenExpiry = new Date(Date.now() + SESSION_TTL_MS);
     await user.save();
 
-    return res
-      .status(httpStatus.OK)
-      .json({ message: "Password updated successfully" });
+    return res.status(httpStatus.OK).json({
+      message: "Password updated successfully.",
+      token: nextToken,
+    });
   } catch (e) {
+    console.error("[user.controller] changePassword error:", e.message);
     return res
-      .status(500)
-      .json({ message: `Error changing password: ${e.message}` });
+      .status(httpStatus.INTERNAL_SERVER_ERROR)
+      .json({ message: "Failed to change password." });
   }
 };
 
-export { register, login, getUserHistory, addToHistory, getUserProfile, updateUserProfile, changePassword };
+export {
+  register,
+  login,
+  logout,
+  getUserHistory,
+  addToHistory,
+  getUserProfile,
+  updateUserProfile,
+  changePassword,
+};
