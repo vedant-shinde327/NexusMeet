@@ -23,27 +23,4 @@ export default defineConfig({
       ),
     },
   },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes("node_modules")) {
-            if (id.includes("livekit-client")) return "vendor-livekit";
-            if (id.includes("socket.io-client")) return "vendor-socketio";
-            if (id.includes("@mui")) return "vendor-mui";
-            if (
-              id.includes("@monaco-editor") ||
-              id.includes("monaco-editor") ||
-              id.includes("yjs") ||
-              id.includes("y-monaco") ||
-              id.includes("y-protocols")
-            ) {
-              return "vendor-code-arena";
-            }
-            if (id.includes("react")) return "vendor-react";
-          }
-        },
-      },
-    },
-  },
 });

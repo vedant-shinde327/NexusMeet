@@ -606,6 +606,11 @@ body {
   color: var(--text-secondary);
 }
 
+.policy {
+  text-decoration: none;
+  color: #fff;
+}
+
 /* ── Responsive Breakpoints ── */
 @media (max-width: 960px) {
   .landing-navbar {

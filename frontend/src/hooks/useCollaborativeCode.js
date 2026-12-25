@@ -218,6 +218,10 @@ export function useCollaborativeCode({
       yDoc.off("update", onLocalYjsUpdate);
       awareness.off("update", onLocalAwarenessUpdate);
 
+      pasteDisposableRef.current?.dispose();
+      pasteDisposableRef.current = null;
+      editorRef.current = null;
+      
       bindingRef.current?.destroy();
       bindingRef.current = null;
       awareness.destroy();

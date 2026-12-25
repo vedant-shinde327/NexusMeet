@@ -1,6 +1,6 @@
 // frontend/src/pages/LandingPage.jsx
 import { useEffect, useState } from "react";
-import { useNavigate, Navigate } from "react-router-dom";
+import { useNavigate, Navigate, Link } from "react-router-dom";
 import { isSessionValid } from "../utils/withAuth";
 import { warmupBackend } from "../utils/warmupBackend";
 import "../App.css";
@@ -253,6 +253,12 @@ export default function LandingPage() {
               attendance save automatically for 48 hours.
             </p>
           </div>
+          <Link className="policy" to="/privacy">
+            Privacy
+          </Link>
+          <Link className="policy" to="/terms">
+            Terms
+          </Link>
         </section>
       </main>
     </div>

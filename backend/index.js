@@ -13,7 +13,9 @@ import { createServer } from "node:http";
 import mongoose from "mongoose";
 import cors from "cors";
 import helmet from "helmet";
-import connectToSocket from "./src/controllers/socketManagers.js";
+import connectToSocket, {
+  flushAllActiveRoomsOnShutdown,
+} from "./src/controllers/socketManagers.js";
 import authRoutes from "./src/routes/users.route.js";
 import meetingRoutes from "./src/routes/meeting.route.js";
 import codeRoutes from "./src/routes/code.routes.js";
@@ -71,7 +73,8 @@ app.use(
   }),
 );
 
-connectToSocket(server);
+const io = connectToSocket(server);
+let isShuttingDown = false;
 
 app.set("port", process.env.PORT || 8000);
 
@@ -88,11 +91,12 @@ app.use("/api", globalApiLimiter);
 app.use(express.json({ limit: "200kb" }));
 app.use(express.urlencoded({ limit: "200kb", extended: true }));
 
-// Health check for Render / UptimeRobot (returns 503 if DB is down)
+// Health check for Render / UptimeRobot (returns 503 if DB is down or draining)
 const healthHandler = (_req, res) => {
   const dbConnected = mongoose.connection.readyState === 1;
-  return res.status(dbConnected ? 200 : 503).json({
-    status: dbConnected ? "ok" : "degraded",
+  const healthy = dbConnected && !isShuttingDown;
+  return res.status(healthy ? 200 : 503).json({
+    status: isShuttingDown ? "shutting_down" : dbConnected ? "ok" : "degraded",
     service: "NexusMeet Backend",
     uptime: Math.round(process.uptime()),
     dbState: mongoose.connection.readyState,
@@ -129,6 +133,7 @@ const start = async () => {
     if (!process.env.MONGO_URI) {
       throw new Error("MONGO_URI is missing in environment variables.");
     }
+
     const connectionDB = await mongoose.connect(process.env.MONGO_URI, {
       maxPoolSize: 20,
       minPoolSize: 5,
@@ -141,6 +146,43 @@ const start = async () => {
     server.listen(app.get("port"), () => {
       console.log(`Server is running on port ${app.get("port")}`);
     });
+
+    const shutdown = async (signal) => {
+      if (isShuttingDown) return;
+      isShuttingDown = true;
+      console.log(
+        `[shutdown] Received ${signal}. Flushing state and closing...`,
+      );
+
+      const forceTimer = setTimeout(() => {
+        console.error("[shutdown] Timed out after 10s; forcing exit.");
+        process.exit(1);
+      }, 10_000);
+      forceTimer.unref();
+
+      try {
+        await flushAllActiveRoomsOnShutdown(io);
+
+        // Give clients ~250ms to receive the restart notice before dropping sockets
+        await new Promise((r) => setTimeout(r, 250));
+
+        // io.close() closes both Socket.IO and the attached HTTP server
+        await new Promise((resolve) => {
+          io.close(() => resolve());
+        });
+
+        await mongoose.connection.close();
+        clearTimeout(forceTimer);
+        console.log("[shutdown] Clean exit complete.");
+        process.exit(0);
+      } catch (err) {
+        console.error("[shutdown] Cleanup failed:", err.message);
+        process.exit(1);
+      }
+    };
+
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
+    process.on("SIGINT", () => shutdown("SIGINT"));
   } catch (error) {
     console.error("Server startup failed:", error.message);
     process.exit(1);

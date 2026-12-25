@@ -600,6 +600,7 @@ export const connectToSocket = (server) => {
     }
 
     if (userKey) {
+      if (!room.admittedKeys) room.admittedKeys = new Set();
       room.admittedKeys.add(String(userKey).trim().toLowerCase());
     }
 
@@ -795,47 +796,41 @@ export const connectToSocket = (server) => {
         !room.permissions.waitingRoomEnabled ||
         alreadyAdmitted
       ) {
-        if (
-          isOrganizer ||
-          !room.permissions.waitingRoomEnabled ||
-          alreadyAdmitted
-        ) {
-          await admitParticipantToRoom(socket, roomId, {
-            name,
-            userKey,
-            accountUsername,
-            isOrganizer,
-            audio: initialAudio,
-            video: initialVideo,
-            reclaimedOrganizer,
-          });
-          return;
-        }
-
-        cancelEmptyRoomTimer(roomId);
-
-        room.waitingList[socket.id] = {
-          socketId: socket.id,
+        await admitParticipantToRoom(socket, roomId, {
           name,
           userKey,
           accountUsername,
+          isOrganizer,
           audio: initialAudio,
           video: initialVideo,
-          requestedAt: Date.now(),
-        };
-
-        socket.emit("waiting-for-host", {
-          title: room.title,
-          message: "Waiting for the Organizer to admit you...",
+          reclaimedOrganizer,
         });
+        return;
+      }
 
-        if (room.organizerSocketId) {
-          io.to(room.organizerSocketId).emit("waiting-room-notification", {
-            socketId: socket.id,
-            name,
-            waitingList: Object.values(room.waitingList),
-          });
-        }
+      cancelEmptyRoomTimer(roomId);
+
+      room.waitingList[socket.id] = {
+        socketId: socket.id,
+        name,
+        userKey,
+        accountUsername,
+        audio: initialAudio,
+        video: initialVideo,
+        requestedAt: Date.now(),
+      };
+
+      socket.emit("waiting-for-host", {
+        title: room.title,
+        message: "Waiting for the Organizer to admit you...",
+      });
+
+      if (room.organizerSocketId) {
+        io.to(room.organizerSocketId).emit("waiting-room-notification", {
+          socketId: socket.id,
+          name,
+          waitingList: Object.values(room.waitingList),
+        });
       }
     });
 
@@ -1556,6 +1551,47 @@ export const connectToSocket = (server) => {
   });
 
   return io;
+};
+
+export const flushAllActiveRoomsOnShutdown = async (ioInstance) => {
+  const entries = Object.entries(rooms);
+
+  // Clear all pending timers first so nothing holds the Node event loop open
+  for (const roomId of Object.keys(emptyRoomTimers)) {
+    cancelEmptyRoomTimer(roomId);
+  }
+  for (const roomId of Object.keys(syncTimers)) {
+    clearTimeout(syncTimers[roomId]);
+    delete syncTimers[roomId];
+  }
+
+  if (entries.length === 0) return;
+
+  console.log(`[shutdown] Flushing ${entries.length} active room(s) to Vault...`);
+
+  await Promise.allSettled(
+    entries.map(async ([roomId, room]) => {
+      // Close out open attendance intervals so final durationSec is accurate
+      for (const sid of Object.keys(room.participants || {})) {
+        recordAttendanceLeave(room, sid);
+      }
+
+      // Mark completed so users see a finalized Vault instead of rejoining a wiped room
+      await persistRoomVault(roomId, room, { markCompleted: true });
+
+      if (room.code?.yDoc) {
+        room.code.yDoc.destroy();
+      }
+      delete rooms[roomId];
+    }),
+  );
+
+  if (ioInstance) {
+    ioInstance.emit("meeting-ended-by-host", {
+      message:
+        "Server restarted for a scheduled update. Your code, chat, and attendance have been saved to the Vault.",
+    });
+  }
 };
 
 export default connectToSocket;

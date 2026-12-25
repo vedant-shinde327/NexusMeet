@@ -7,11 +7,12 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "dev": "nodemon index.js",
-    "start": "node index.js",
+    "dev": "nodemon --exec \"node --import ./instrument.js\" index.js",
+    "start": "node --import ./instrument.js index.js",
     "prod": "pm2 index.js"
   },
   "dependencies": {
+    "@sentry/node": "^11.29.0",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "crypto": "^1.0.1",

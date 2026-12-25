@@ -1,5 +1,5 @@
 import { useContext, useState, useEffect, useRef } from "react";
-import { useLocation, useNavigate, Navigate } from "react-router-dom";
+import { useLocation, useNavigate, Navigate, Link } from "react-router-dom";
 import { isSessionValid } from "../utils/withAuth.jsx";
 import AuthContext from "../contexts/AuthContext.jsx";
 import "./Login.css";
@@ -450,6 +450,25 @@ export default function Authentication() {
               >
                 {formState === 0 ? "Create free account" : "Sign in"}
               </button>
+            </p>
+
+            <p
+              style={{
+                fontSize: "0.78rem",
+                color: "#6b7280",
+                marginTop: "12px",
+                textAlign: "center",
+              }}
+            >
+              By continuing, you agree to our{" "}
+              <Link to="/terms" style={{ color: "#9ca3af" }}>
+                Terms
+              </Link>{" "}
+              &amp;{" "}
+              <Link to="/privacy" style={{ color: "#9ca3af" }}>
+                Privacy Policy
+              </Link>{" "}
+              (48h Vault retention).
             </p>
           </div>
         </main>
